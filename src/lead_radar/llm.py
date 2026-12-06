@@ -26,6 +26,7 @@ from lead_radar.contracts import (
     PageText,
     Pitch,
     Profile,
+    describe_error,
 )
 from lead_radar.qualify import PROMPT_VERSION, build_answer_schema, build_messages
 
@@ -36,22 +37,6 @@ OPENAI_PRICES: dict[str, tuple[float, float]] = {
     "gpt-5.4-nano": (0.20, 1.25),
     "gpt-5.4-mini": (0.75, 4.50),
 }
-
-
-def describe_error(error: BaseException) -> str:
-    """The error and its causes: "Connection error." alone hides whether DNS, TCP or TLS failed."""
-    parts: list[str] = []
-    seen: set[int] = set()
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen and len(parts) < 4:
-        seen.add(id(current))
-        text = str(current).strip()
-        if not parts or text not in parts[-1]:  # a cause that repeats its wrapper adds nothing
-            parts.append(f"{type(current).__name__}: {text}" if text else type(current).__name__)
-        current = current.__cause__ or (
-            None if current.__suppress_context__ else current.__context__
-        )
-    return "; caused by ".join(parts)
 
 
 def openai_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float | None:
@@ -189,6 +174,10 @@ class OllamaModel:
 BASELINE_VERSION = "rules-v1"
 _SENTENCE_END = re.compile(r"\n+|(?<=[.!?\u2026])\s+")  # a sentence end, or a block end
 # A one-person practice is a small budget; these phrases say so on Ukrainian and English sites.
+# The rules weigh the facts the model is shown in its prompt: a careers page and no client portal
+# make a firm a likelier buyer. The score adds nothing for them again (see qualify.score_firm).
+_CAREERS_PAGE_WEIGHT = 10
+_NO_CLIENT_PORTAL_WEIGHT = 5
 _SOLO_PHRASES = (
     "приватний нотаріус", "приватна нотаріальна", "фізична особа-підприємець",
     "самозайнят", "працюю самостійно", "sole practitioner", "solo practice",
@@ -216,7 +205,7 @@ class BaselineModel:
         answer = {
             "firm_type": dossier.category_label,
             "fits_profile": not excluded,
-            "fit_score": 15 if excluded else min(100, 45 + 12 * hits),
+            "fit_score": 15 if excluded else min(100, 45 + 12 * hits + _signal_weight(dossier)),
             "size": "solo" if any(phrase in lowered for phrase in _SOLO_PHRASES) else "unknown",
             "pains": [
                 {"pain": "the site describes this work", "evidence": sentence}
@@ -239,6 +228,12 @@ class BaselineModel:
             duration_ms=0,
             cost_usd=0.0,
         )
+
+
+def _signal_weight(dossier: Dossier) -> int:
+    signals = dossier.signals
+    weight = _CAREERS_PAGE_WEIGHT if signals.has_careers_page else 0
+    return weight + (0 if signals.has_client_portal else _NO_CLIENT_PORTAL_WEIGHT)
 
 
 def _sentences(texts: tuple[PageText, ...]) -> list[str]:

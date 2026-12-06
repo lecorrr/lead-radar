@@ -14,8 +14,8 @@ import openai
 from openai import AsyncOpenAI
 
 from lead_radar.config import ConfigError, ModelKind, Settings, load_profiles
-from lead_radar.contracts import ModelError
-from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel, describe_error
+from lead_radar.contracts import ModelError, describe_error
+from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel
 from lead_radar.service import Model, Qualifier, Store
 from lead_radar.store import SqliteStore, StoreError
 from lead_radar.website import SiteReader, fixture_resolver, fixture_transport, resolve_host

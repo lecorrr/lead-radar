@@ -24,7 +24,8 @@ The domain is a profile, a YAML file: the same engine finds leads for a recruiti
   100), why (with quotes), which service to offer, and an opener in the site's language.
 - **Keeps only what checks out.** A reason survives only if its quote is on the site. The pitch
   must be one the profile offers. An opener with a link, an email, a phone number or a price is
-  replaced. The score and the decision are made by code, from the model's fit and the facts.
+  replaced. Code makes the score and the decision: the model's fit, moved only by the firm's
+  size and whether it can be contacted.
 - **Writes leads to Airtable** with an upsert on the site's domain, so a firm found again is
   updated, never duplicated, and the stage a person gave it stays.
 - **Never contacts anyone.** A person reads the reason and sends the first message.
@@ -125,7 +126,7 @@ The chat id for Telegram is in the *Lead radar · notify* workflow's Config node
 
 | `LEAD_RADAR_MODEL` | | |
 |---|---|---|
-| `openai` (default) | `gpt-6-luna` through the Responses API, strict JSON schema, nothing stored at OpenAI | an estimate of 5,000 tokens in and 700 out per firm: under $1 per 1,000 firms at the prices in `llm.py`. The eval prints the measured numbers |
+| `openai` (default) | `gpt-6-luna` through the Responses API, strict JSON schema, nothing stored at OpenAI | measured on 37 firms in Kyiv: about 3,700 tokens in and 370 out per firm, $0.00055 a firm, so about $0.55 per 1,000 |
 | `ollama` | a local model, default `gemma4:12b` (about 8 GB of VRAM) | free; nothing leaves the machine |
 | `baseline` | rules and no model: keyword hits pick the pitch, site sentences are the reasons | free; the score a model has to beat |
 
@@ -170,12 +171,26 @@ reason, and saves a report in `data/evals/`.
 | Model | Result |
 |---|---|
 | baseline rules | 17 of 17 (95% interval 82% to 100%), on 5 December 2026 |
-| `gpt-6-luna`, `gemma4:12b` | not measured yet: run the command above |
+| `gpt-6-luna` | 17 of 17 (95% interval 82% to 100%), on 6 December 2026, for $0.003 |
+| `gemma4:12b` | not measured yet: run the command above with `--model ollama` |
 
 These cases were written together with their sites for this project, and rules pass all of
 them: they show that the pipeline and its checks work, not how well a model judges real firms.
-After the first live run, label 20 or more of the real firms by hand and add them with
+After a live run, label 20 or more of the real firms by hand and add them with
 `origin: real`; the report counts them apart.
+
+### Checking a live run
+
+```
+docker compose exec lead-radar lead-radar review
+```
+
+prints every firm of the latest run: the decision, the size the model saw, the model's own fit
+before the profile's rules, the reasons with their quotes, the opener, and what the model
+calls cost. The first run in Kyiv found 37 firms with a website: 18 qualified, and it showed
+that the careers page and the client portal were counted twice, once by the model, which sees
+them in its prompt, and once more by the score. 15 of the 18 came out A. They are now counted
+once.
 
 ## Data and the rules it keeps
 
@@ -198,6 +213,11 @@ After the first live run, label 20 or more of the real firms by hand and add the
 - OpenStreetMap does not list every firm, and in Ukrainian cities offices are mapped unevenly.
   The summary says how many firms were found; a thin area is a reason to add a source, not to
   scrape one (see ARCHITECTURE.md, "Another lead source").
+- Websites on the map go stale: on the first run in Kyiv, 11 of 37 did not answer (a failed
+  name lookup, no connection, a server error). A site that https cannot reach is tried once
+  over plain http; the summary counts the ones that still did not answer.
+- A reason's quote must be on the site, but nothing checks that it supports the reason: a
+  slogan can stand in for evidence. The person reading the lead is that check.
 - Text hidden by a page's stylesheet, rather than by its markup, reaches the model. The quote
   check and the person reading the reasons are the guard against what it says.
 - Each call to the service works its firms within the request: up to 8 firms, about 90 s at

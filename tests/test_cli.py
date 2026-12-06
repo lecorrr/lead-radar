@@ -33,7 +33,7 @@ def every_command(parser: argparse.ArgumentParser) -> list[argparse.ArgumentPars
 
 def test_every_command_has_a_handler() -> None:
     commands = every_command(cli._parser())
-    assert len(commands) == 10
+    assert len(commands) == 11
     for command in commands:
         assert callable(command.get_default("handler")), command.prog
 
@@ -79,6 +79,11 @@ def test_qualify_from_a_file(
     )
     assert cli.main(["qualify", "--input", str(firms), "--model", "baseline"]) == 0
     assert capsys.readouterr().out.startswith("qualified")
+    assert cli.main(["review"]) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("run cli-")
+    assert "Бух Сервіс | buh-servis.kiev.ua" in out
+    assert cli.main(["review", "--run", "no-such-run"]) == 1
 
 
 def test_a_configuration_problem_exits_with_2(

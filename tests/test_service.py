@@ -104,10 +104,10 @@ async def test_a_good_answer_becomes_a_lead_with_checked_parts(
     model = ScriptedModel(answer())
     qualifier = make_qualifier(profiles, reader, store, model=model)
     lead = (await qualifier.qualify(request(make_candidate()))).results[0]
-    # 75 fit + 5 medium + 10 careers page + 5 no client portal
+    # 75 fit + 5 for a medium firm; the careers page and the missing portal are the model's to weigh
     assert (lead.status, lead.score, lead.priority, lead.pitch) == (
         "qualified",
-        95,
+        80,
         "A",
         "document-intake",
     )
@@ -299,6 +299,7 @@ async def test_an_unreadable_site_is_looked_at_again_in_a_week(
     assert results[0].reason == "website unreachable: robots.txt answered HTTP 503"
     assert "non-public address (10.0.0.5)" in results[1].reason
     assert results[2].reason == "the site's robots.txt asks robots not to read it"
+    assert [r.site_error for r in results] == ["unreachable", "blocked", "robots"]
     stored = store.find("automation-agency", "down-site.com.ua")
     assert stored is not None
     assert stored.recheck_after == Clock()() + timedelta(days=7)

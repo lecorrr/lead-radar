@@ -267,31 +267,26 @@ def test_required_signals(profiles: dict[str, Profile]) -> None:
 # --- the decision -----------------------------------------------------------------------------
 
 
-def test_score_moves_by_the_profile_rules(profile: Profile) -> None:
-    base = assessment(fit_score=60, size="medium")
-    assert score_firm(base, signals(has_client_portal=True), reachable=True, profile=profile) == 65
-    hiring = signals(has_careers_page=True)
-    assert score_firm(base, hiring, reachable=True, profile=profile) == 80
-    assert score_firm(base, hiring, reachable=False, profile=profile) == 55
+def test_score_is_the_fit_moved_by_size_and_contact(profile: Profile) -> None:
+    assert (
+        score_firm(assessment(fit_score=60, size="medium"), reachable=True, profile=profile) == 65
+    )
+    assert (
+        score_firm(assessment(fit_score=60, size="medium"), reachable=False, profile=profile) == 40
+    )
+    assert score_firm(assessment(fit_score=60, size="solo"), reachable=True, profile=profile) == 35
 
 
 @given(
     st.integers(0, 100),
     st.sampled_from(["solo", "small", "medium", "large", "unknown"]),
     st.booleans(),
-    st.booleans(),
-    st.booleans(),
 )
-def test_score_stays_within_0_and_100(
-    fit: int, size: str, hiring: bool, portal: bool, reachable: bool
-) -> None:
+def test_score_stays_within_0_and_100(fit: int, size: str, reachable: bool) -> None:
     from lead_radar.config import PROFILES_DIR, load_profile
 
     profile = load_profile(PROFILES_DIR / "automation-agency.yaml")
-    found = signals(has_careers_page=hiring, has_client_portal=portal)
-    score = score_firm(
-        assessment(fit_score=fit, size=size), found, reachable=reachable, profile=profile
-    )
+    score = score_firm(assessment(fit_score=fit, size=size), reachable=reachable, profile=profile)
     assert 0 <= score <= 100
 
 

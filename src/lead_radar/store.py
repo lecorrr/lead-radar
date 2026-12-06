@@ -7,6 +7,7 @@ migration that shipped is never edited; a change is a new one at the end.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from collections.abc import Iterator
@@ -16,7 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from lead_radar.contracts import LeadResult
+from lead_radar.contracts import CallTotals, LeadResult, RunReview
 
 MIGRATIONS: tuple[str, ...] = (
     """
@@ -256,6 +257,46 @@ class SqliteStore:
             ).fetchone()
         return int(row[0]), int(row[1]), float(row[2])
 
+    def run_review(self, run_id: str | None = None) -> RunReview | None:
+        """What one run decided (the latest run unless one is named), the model's own fit per
+        firm and what its calls cost; None when the run stored nothing."""
+        with self._transaction() as conn:
+            if run_id is None:
+                latest = conn.execute(
+                    "SELECT run_id FROM firms ORDER BY checked_at DESC LIMIT 1"
+                ).fetchone()
+                if latest is None:
+                    return None
+                run_id = str(latest[0])
+            rows = conn.execute("SELECT result_json FROM firms WHERE run_id = ?", (run_id,))
+            results = tuple(LeadResult.model_validate_json(row[0]) for row in rows)
+            answers = conn.execute(
+                "SELECT key, answer FROM model_calls WHERE run_id = ? AND outcome = 'ok' "
+                "ORDER BY id",
+                (run_id,),
+            ).fetchall()
+            totals = conn.execute(
+                "SELECT outcome, COUNT(*), COALESCE(SUM(input_tokens), 0), "
+                "COALESCE(SUM(output_tokens), 0), SUM(cost_usd), AVG(duration_ms) "
+                "FROM model_calls WHERE run_id = ? GROUP BY outcome ORDER BY outcome",
+                (run_id,),
+            ).fetchall()
+        if not results:
+            return None
+        fits = {str(key): fit for key, answer in answers if (fit := _fit_score(answer)) is not None}
+        calls = tuple(
+            CallTotals(
+                outcome=str(row[0]),
+                calls=int(row[1]),
+                input_tokens=int(row[2]),
+                output_tokens=int(row[3]),
+                cost_usd=None if row[4] is None else float(row[4]),
+                average_ms=float(row[5] or 0),
+            )
+            for row in totals
+        )
+        return RunReview(run_id=run_id, results=results, fits=fits, calls=calls)
+
     def counts(self) -> dict[str, int]:
         with self._transaction() as conn:
             firms = dict(conn.execute("SELECT status, COUNT(*) FROM firms GROUP BY status"))
@@ -267,3 +308,13 @@ class SqliteStore:
             "do_not_contact": int(blocked),
             "model_calls": int(calls),
         }
+
+
+def _fit_score(answer: str) -> int | None:
+    """The fit score in a model answer that passed its checks, if it has one."""
+    try:
+        data = json.loads(answer)
+    except ValueError:
+        return None
+    fit = data.get("fit_score") if isinstance(data, dict) else None
+    return fit if isinstance(fit, int) and not isinstance(fit, bool) else None

@@ -330,16 +330,12 @@ class Decision:
     reason: str
 
 
-def score_firm(
-    assessment: Assessment, signals: Signals, *, reachable: bool, profile: Profile
-) -> int:
-    """The model's fit, moved by what code saw on the site, kept within 0..100."""
+def score_firm(assessment: Assessment, *, reachable: bool, profile: Profile) -> int:
+    """The model's fit, moved by the profile's view of the firm's size and by whether the firm
+    can be contacted, kept within 0..100. The careers page and client portal are in the model's
+    prompt, so they are not added again: counting them twice made most leads priority A."""
     rules = profile.scoring
     score = assessment.fit_score + rules.size[assessment.size]
-    if signals.has_careers_page:
-        score += rules.hiring_bonus
-    if not signals.has_client_portal:
-        score += rules.no_client_portal_bonus
     if not reachable:
         score -= rules.no_contact_penalty
     return max(0, min(100, score))

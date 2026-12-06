@@ -21,7 +21,7 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 
-from lead_radar.contracts import Page, Site, SiteError
+from lead_radar.contracts import Page, Site, SiteError, describe_error
 from lead_radar.signals import decode_html, parse_page, pick_extra_pages, site_key
 
 log = logging.getLogger(__name__)
@@ -74,6 +74,23 @@ class SiteReader:
         self._timeout = httpx.Timeout(timeout_s)
 
     async def read(self, url: str) -> Site:
+        """The home page and up to two more pages. A site that https cannot connect to (no TLS,
+        a broken certificate, nothing on port 443) gets one try over plain http."""
+        try:
+            return await self._read(url)
+        except SiteError as error:
+            if not (url.startswith("https://") and isinstance(error.__cause__, httpx.ConnectError)):
+                raise
+            first = error
+        log.info("https failed, trying http url=%s reason=%s", url, first)
+        try:
+            return await self._read("http://" + url.removeprefix("https://"))
+        except SiteError as second:
+            if second.kind == "unreachable":
+                raise first from first.__cause__  # http did not help: the https cause stands
+            raise
+
+    async def _read(self, url: str) -> Site:
         rules = await self._robots(url)
         if not rules.can_fetch(ROBOTS_AGENT, url):
             raise SiteError("robots", "the site's robots.txt asks robots not to read it")
@@ -156,7 +173,7 @@ class SiteReader:
                     if len(body) >= max_bytes:
                         break
         except httpx.HTTPError as error:
-            raise SiteError("unreachable", f"{type(error).__name__} for {url}") from error
+            raise SiteError("unreachable", f"{url}: {describe_error(error)}") from error
         return _Fetched(
             url=str(response.url),
             status=response.status_code,

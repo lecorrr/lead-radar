@@ -41,8 +41,6 @@ def test_the_shipped_profiles_load() -> None:
                     "qualify_at": 90,
                     "priority_b_at": 70,
                     "priority_a_at": 80,
-                    "hiring_bonus": 0,
-                    "no_client_portal_bonus": 0,
                     "no_contact_penalty": 0,
                     "size": {"solo": 0, "small": 0, "medium": 0, "large": 0, "unknown": 0},
                 }

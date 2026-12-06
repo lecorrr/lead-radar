@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -9,14 +10,8 @@ import openai
 import pytest
 from openai import AsyncOpenAI
 
-from lead_radar.contracts import Dossier, ModelError, PageText, Profile, Signals
-from lead_radar.llm import (
-    BaselineModel,
-    OllamaModel,
-    OpenAIModel,
-    describe_error,
-    openai_cost_usd,
-)
+from lead_radar.contracts import Dossier, ModelError, PageText, Profile, Signals, describe_error
+from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel, openai_cost_usd
 from lead_radar.qualify import PROMPT_VERSION, ground_pains, parse_answer
 from tests.conftest import make_candidate
 
@@ -250,7 +245,23 @@ async def test_baseline_answers_in_the_schema_with_quotes_from_the_site(profile:
     assert answer.fits_profile is True
     assert len(kept) == 2
     assert dropped == 0
-    assert answer.fit_score == 69
+    assert answer.fit_score == 74  # 45 + 12 per quoted sentence + 5 for no client portal
+
+
+@pytest.mark.parametrize(
+    ("careers_page", "client_portal", "weight"),
+    [(False, True, 0), (False, False, 5), (True, True, 10), (True, False, 15)],
+)
+async def test_baseline_weighs_the_facts_the_model_is_shown(
+    profile: Profile, careers_page: bool, client_portal: bool, weight: int
+) -> None:
+    text = "Щомісяця ми обробляємо тисячі первинних документів."
+    plain = dossier(text)
+    signals = plain.signals.model_copy(
+        update={"has_careers_page": careers_page, "has_client_portal": client_portal}
+    )
+    reply = await BaselineModel().assess(replace(plain, signals=signals), profile)
+    assert parse_answer(reply.text).fit_score == 45 + 12 + weight
 
 
 async def test_baseline_rejects_what_the_profile_excludes(profile: Profile) -> None:

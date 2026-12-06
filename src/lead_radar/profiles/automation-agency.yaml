@@ -61,8 +61,6 @@ scoring:
   qualify_at: 60
   priority_b_at: 70
   priority_a_at: 80
-  hiring_bonus: 10
-  no_client_portal_bonus: 5
   no_contact_penalty: 25
   size: {solo: -25, small: 0, medium: 5, large: -10, unknown: 0}
 # Used when the model's opener breaks a rule (a link, a price, too long). {name} is the firm.

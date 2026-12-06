@@ -251,7 +251,7 @@ class Qualifier:
             site = await self._website.read(url)
         except SiteError as error:
             reason = _SITE_REASONS[error.kind].format(error=error)
-            result = firm.result("rejected", reason)
+            result = firm.result("rejected", reason, site_error=error.kind)
             self._save(firm, result, days=profile.recheck_unreachable_after_days)
             return result
         if site.key != firm.key and self._store.is_suppressed(site.key):
@@ -327,7 +327,7 @@ class Qualifier:
         )
         if opener_flag is not None:
             flags.append(opener_flag)
-        score = score_firm(assessment, signals, reachable=reachable, profile=profile)
+        score = score_firm(assessment, reachable=reachable, profile=profile)
         decision = decide(assessment, pains=pains, pitch=pitch, score=score, profile=profile)
         return firm.result(
             decision.status,

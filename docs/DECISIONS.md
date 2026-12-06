@@ -71,8 +71,11 @@ offer, how to open). The rules alone are kept as a baseline the model has to bea
 - The pitch must be one the profile offers; the schema already restricts it.
 - An opener with a link, an email, a phone number, a price or more than 400 characters is
   replaced with the profile's stock text, and the lead says so.
-- The score is the model's fit plus the profile's adjustments (careers page, client portal, a
-  way to contact, size), and the status comes from rules.
+- The score is the model's fit, moved only by the profile's view of the firm's size and by
+  whether the firm can be contacted, and the status comes from rules. The first version also
+  added points for a careers page and a missing client portal; the first live run showed the
+  model already weighs them, since they are in its prompt, and 15 of 18 leads came out A.
+  Each fact now counts once.
 - Website text is marked as data, text hidden by the markup is removed, and an injection case
   is in the eval. An answer that fails the schema is retried once with the reason.
 

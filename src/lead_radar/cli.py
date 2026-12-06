@@ -26,6 +26,7 @@ from lead_radar.contracts import Candidate, QualifyRequest, QualifyResponse
 from lead_radar.evaluation import CASES_FILE, format_report, load_cases, run_eval, save_report
 from lead_radar.n8n import write_setup_files
 from lead_radar.qualify import WebsiteError, parse_website
+from lead_radar.review import format_review
 from lead_radar.signals import site_key
 from lead_radar.store import SqliteStore
 from lead_radar.wiring import doctor, open_qualifier
@@ -78,6 +79,13 @@ def _parser() -> argparse.ArgumentParser:
     dnc_remove.set_defaults(handler=_dnc_remove)
     dnc_commands.add_parser("list", help="show the list").set_defaults(handler=_dnc_list)
 
+    review = commands.add_parser(
+        "review", help="every decision of a run, with the model's own fit and the cost"
+    )
+    review.add_argument(
+        "--run", dest="run_id", default=None, help="a run id; the latest by default"
+    )
+    review.set_defaults(handler=_review)
     commands.add_parser("doctor", help="check settings, model, database").set_defaults(
         handler=_doctor
     )
@@ -227,6 +235,20 @@ def _dnc_list(args: argparse.Namespace) -> int:
     for entry in entries:
         print(f"{entry.key}  added {entry.added_at:%Y-%m-%d}  {entry.note}")
     print(f"{len(entries)} site(s)")
+    return 0
+
+
+def _review(args: argparse.Namespace) -> int:
+    settings = _settings()
+    store = SqliteStore.open(settings.db_path)
+    try:
+        review = store.run_review(args.run_id)
+    finally:
+        store.close()
+    if review is None:
+        print(f"no checked firms for {args.run_id or 'any run'} in {settings.db_path}")
+        return 1
+    print(format_review(review))
     return 0
 
 

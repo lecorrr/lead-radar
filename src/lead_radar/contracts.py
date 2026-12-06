@@ -9,6 +9,7 @@ dataclasses are values inside the service.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, Self
@@ -37,6 +38,22 @@ class SiteError(Exception):
 
 class ModelError(Exception):
     """The model could not be asked or did not answer."""
+
+
+def describe_error(error: BaseException) -> str:
+    """The error and its causes: "Connection error." alone hides whether DNS, TCP or TLS failed."""
+    parts: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen and len(parts) < 4:
+        seen.add(id(current))
+        text = str(current).strip()
+        if not parts or text not in parts[-1]:  # a cause that repeats its wrapper adds nothing
+            parts.append(f"{type(current).__name__}: {text}" if text else type(current).__name__)
+        current = current.__cause__ or (
+            None if current.__suppress_context__ else current.__context__
+        )
+    return "; caused by ".join(parts)
 
 
 class _Input(BaseModel):
@@ -203,6 +220,7 @@ class LeadResult(BaseModel):
     source_url: str | None = None
     signals: Signals | None = None
     flags: list[str] = Field(default_factory=list)
+    site_error: SiteErrorKind | None = None  # set when the website could not be read
     model: str | None = None
     prompt_version: str | None = None
     checked_at: datetime
@@ -241,8 +259,6 @@ class Scoring(_Input):
     qualify_at: int = Field(ge=0, le=100)
     priority_b_at: int = Field(ge=0, le=100)
     priority_a_at: int = Field(ge=0, le=100)
-    hiring_bonus: int = Field(ge=-50, le=50)
-    no_client_portal_bonus: int = Field(ge=-50, le=50)
     no_contact_penalty: int = Field(ge=0, le=100)
     size: dict[Size, int]
 
@@ -298,3 +314,28 @@ class Profile(_Input):
 
     def find_pitch(self, pitch_id: str) -> Pitch | None:
         return next((pitch for pitch in self.pitches if pitch.id == pitch_id), None)
+
+
+# --- a review of one run ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CallTotals:
+    """The model calls of one run with one outcome."""
+
+    outcome: str
+    calls: int
+    input_tokens: int
+    output_tokens: int
+    cost_usd: float | None
+    average_ms: float
+
+
+@dataclass(frozen=True)
+class RunReview:
+    """What one run decided, the model's own fit per firm key, and what its calls cost."""
+
+    run_id: str
+    results: tuple[LeadResult, ...]
+    fits: Mapping[str, int]
+    calls: tuple[CallTotals, ...]

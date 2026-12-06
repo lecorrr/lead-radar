@@ -37,8 +37,6 @@ scoring:
   qualify_at: 60
   priority_b_at: 70
   priority_a_at: 80
-  hiring_bonus: 0
-  no_client_portal_bonus: 0
   no_contact_penalty: 25
   size: {solo: -40, small: -10, medium: 5, large: 0, unknown: 0}
 opener_fallback:

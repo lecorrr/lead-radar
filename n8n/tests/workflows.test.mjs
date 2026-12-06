@@ -210,6 +210,16 @@ test('the digest counts, sums Airtable answers and lists the best leads, escaped
   assert.match(text, /1 firm\(s\) could not be assessed/);
 });
 
+test('the digest counts the websites that did not answer among the rejected', () => {
+  const unreachable = (reason) => ({ status: 'rejected', reason, site_error: 'unreachable' });
+  const text = digest(
+    [unreachable('website unreachable: a'), unreachable('website unreachable: b'), { status: 'rejected', reason: 'score 40 is below 60' }],
+    [{ records: [] }],
+  );
+  assert.match(text, /3 rejected \(2 sites did not answer\), 0 skipped\./);
+  assert.match(digest([unreachable('website unreachable: a')], [{ records: [] }]), /1 rejected \(1 site did not answer\)/);
+});
+
 test('the digest says when no firm was found', () => {
   assert.match(digest([], [{ records: [] }]), /No firms with a website were found/);
 });

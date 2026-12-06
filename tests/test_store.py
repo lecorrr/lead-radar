@@ -105,3 +105,38 @@ def test_model_calls_add_up_per_run(store: SqliteStore) -> None:
     assert store.run_cost("r1") == (200, 20, pytest.approx(0.003))
     assert store.run_cost("none") == (0, 0, 0.0)
     assert store.counts()["model_calls"] == 3
+
+
+def test_a_run_review_holds_its_results_the_model_fit_and_the_cost(store: SqliteStore) -> None:
+    assert store.run_review() is None
+    later = NOW + timedelta(hours=1)
+    store.save(result("old.ua"), profile="p", run_id="r1", recheck_after=later)
+    newer = result("new.ua").model_copy(update={"checked_at": later})
+    store.save(newer, profile="p", run_id="r2", recheck_after=later)
+    for outcome, answer in (("invalid", "not json"), ("ok", '{"fit_score": 77}')):
+        store.record_call(
+            ModelCall(
+                run_id="r2",
+                key="new.ua",
+                model="openai:gpt-6-luna",
+                prompt_version="v1",
+                attempt=1,
+                outcome=outcome,  # type: ignore[arg-type]
+                input_tokens=100,
+                output_tokens=10,
+                duration_ms=40,
+                cost_usd=0.001,
+                answer=answer,
+                created_at=later,
+            )
+        )
+    review = store.run_review()
+    assert review is not None
+    assert review.run_id == "r2"
+    assert [r.key for r in review.results] == ["new.ua"]
+    assert dict(review.fits) == {"new.ua": 77}
+    assert [(c.outcome, c.calls) for c in review.calls] == [("invalid", 1), ("ok", 1)]
+    older = store.run_review("r1")
+    assert older is not None
+    assert [r.key for r in older.results] == ["old.ua"]
+    assert store.run_review("missing") is None

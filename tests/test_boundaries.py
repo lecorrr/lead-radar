@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "lead_radar"
-LOGIC = ("contracts", "signals", "qualify")
+LOGIC = ("contracts", "signals", "qualify", "review")
 ADAPTERS = ("website", "llm", "store")
 IO_LIBRARIES = {"httpx", "openai", "sqlite3", "fastapi", "uvicorn", "starlette", "socket"}
 

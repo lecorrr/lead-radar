@@ -65,10 +65,11 @@ and `qualify` load no I/O library (no httpx, openai, sqlite3, FastAPI), and the 
    more, compared after folding case, quotes and dashes), or it is dropped. The pitch must be
    one the profile offers. An opener with a link, an email, a phone number, a price or more
    than 400 characters is replaced with the profile's stock text. Each of these is a flag.
-6. **Decision** (code, not the model): score = the model's fit + the profile's adjustments
-   (careers page, no client portal, no way to contact, size). Qualified when the model says
-   the firm fits, a pitch fits, at least one reason has its quote, and the score reaches
-   `qualify_at`; priority A, B or C by thresholds.
+6. **Decision** (code, not the model): score = the model's fit + the profile's adjustment for
+   the firm's size − a penalty when there is no way to contact it. The careers page and the
+   client portal are in the model's prompt, so the score does not add them again. Qualified
+   when the model says the firm fits, a pitch fits, at least one reason has its quote, and the
+   score reaches `qualify_at`; priority A, B or C by thresholds.
 7. **Store**: the result, when to look again, and the model call with its tokens, time, cost
    and raw answer.
 

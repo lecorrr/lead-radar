@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.3 (2026-12-06)
+
+From the first live run (37 firms in Kyiv):
+
+- The score no longer adds points for a careers page and a missing client portal: the model
+  sees both in its prompt, so they were counted twice and 15 of 18 leads came out A. The rules
+  baseline weighs them in its own fit instead, so its eval results do not change.
+- A website that https cannot connect to (no TLS, a broken certificate) is tried once over
+  plain http, and a site that still fails says why: a failed lookup, a refused connection, TLS.
+- Results say which part of reading the site failed (`site_error`), and the summary counts the
+  websites that did not answer apart from the firms that were turned down.
+- `lead-radar review` prints every firm of a run with the model's own fit, the reasons, the
+  opener and what the model calls cost.
+- README: the measured cost per firm and the eval result for gpt-6-luna.
+
 ## 0.1.2 (2026-12-06)
 
 - The service no longer takes a port on the machine: n8n reaches it on Docker's network. This

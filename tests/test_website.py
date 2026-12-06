@@ -145,16 +145,56 @@ async def test_a_home_page_that_is_not_a_page(response: httpx.Response, kind: st
 
 
 async def test_network_errors_and_dns_failures_are_unreachable() -> None:
-    def refuse(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("refused", request=request)
+    schemes: list[str] = []
 
-    with pytest.raises(SiteError, match="ConnectError") as caught:
+    def refuse(request: httpx.Request) -> httpx.Response:
+        schemes.append(request.url.scheme)
+        raise httpx.ConnectError("[Errno 111] Connection refused", request=request)
+
+    with pytest.raises(
+        SiteError, match=r"https://firm\.ua/robots\.txt: ConnectError: \[Errno 111\] Connection"
+    ) as caught:
         await reader_for(refuse).read("https://firm.ua/")
     assert caught.value.kind == "unreachable"
+    assert schemes == ["https", "http"]  # one try over plain http, then the https error stands
 
     resolver = fixture_resolver(SITES_DIR)
     with pytest.raises(SiteError, match="DNS lookup failed"):
         await resolver("no-such-site.ua")
+
+
+async def test_a_site_https_cannot_reach_is_read_over_http() -> None:
+    def broken_tls(request: httpx.Request) -> httpx.Response:
+        if request.url.scheme == "https":
+            raise httpx.ConnectError("[SSL: CERTIFICATE_VERIFY_FAILED] expired", request=request)
+        if request.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, headers=HTML, text="<p>Головна</p>")
+
+    site = await reader_for(broken_tls).read("https://firm.ua/")
+    assert (site.url, site.key) == ("http://firm.ua/", "firm.ua")
+
+
+async def test_only_a_failed_connection_is_retried_over_http() -> None:
+    schemes: list[str] = []
+
+    def unavailable(request: httpx.Request) -> httpx.Response:
+        schemes.append(request.url.scheme)
+        return httpx.Response(503)
+
+    with pytest.raises(SiteError, match=r"robots\.txt answered HTTP 503"):
+        await reader_for(unavailable).read("https://firm.ua/")
+    assert schemes == ["https"]
+
+    lookups: list[str] = []
+
+    async def unknown(host: str) -> list[str]:
+        lookups.append(host)
+        raise SiteError("unreachable", f"{host}: DNS lookup failed (Name or service not known)")
+
+    with pytest.raises(SiteError, match="DNS lookup failed"):
+        await reader_for(unavailable, resolver=unknown).read("https://firm.ua/")
+    assert lookups == ["firm.ua"]
 
 
 async def test_a_page_is_cut_at_the_size_limit() -> None:
