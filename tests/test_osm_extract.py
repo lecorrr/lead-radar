@@ -18,6 +18,7 @@ from lead_radar.osm_extract import (
     MapError,
     MapFile,
     parse_data_time,
+    progress,
     read_data_time,
     scan_area,
 )
@@ -126,6 +127,16 @@ def test_an_area_that_cannot_be_drawn_says_why(
         scan_area(map_path, relation_id, TAGS)
 
 
+def test_the_reader_keeps_few_blocks_in_memory_unless_told_otherwise(
+    map_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("OSMIUM_MAX_INPUT_QUEUE_SIZE", raising=False)
+    monkeypatch.setenv("OSMIUM_MAX_OSMDATA_QUEUE_SIZE", "4")
+    scan_area(map_path, AREA_ID, TAGS)
+    assert os.environ["OSMIUM_MAX_INPUT_QUEUE_SIZE"] == "1"
+    assert os.environ["OSMIUM_MAX_OSMDATA_QUEUE_SIZE"] == "4"
+
+
 def test_the_data_time_comes_from_the_header(tmp_path: Path, map_path: Path) -> None:
     assert read_data_time(map_path) == datetime(2026, 12, 5, 21, 20, tzinfo=UTC)
     assert read_data_time(write_map(tmp_path / "plain.osm.pbf", data_time=None)) is None
@@ -166,6 +177,35 @@ def test_a_missing_map_is_downloaded_and_checked(tmp_path: Path, map_bytes: byte
         "/europe/testland-latest.osm.pbf.md5",
     ]
     assert [p.name for p in (tmp_path / "map").iterdir()] == ["testland-latest.osm.pbf"]
+
+
+@pytest.mark.parametrize(
+    ("done", "total", "text"),
+    [
+        (518_000_000, 882_000_000, "518 of 882 MB (58%)"),
+        (882_000_000, 882_000_000, "882 of 882 MB (100%)"),
+        (300_000_000, None, "300 MB so far"),
+    ],
+)
+def test_download_progress_reads_as_megabytes_and_percent(
+    done: int, total: int | None, text: str
+) -> None:
+    assert progress(done, total) == text
+
+
+def test_a_download_logs_its_progress_and_speed(
+    tmp_path: Path, map_bytes: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(".md5"):
+            return httpx.Response(200, text=f"{md5(map_bytes)}  x\n")
+        return httpx.Response(200, content=map_bytes)  # with a Content-Length
+
+    found = map_file(httpx.Client(transport=httpx.MockTransport(handle)), tmp_path)
+    with caplog.at_level(logging.INFO, logger="lead_radar.osm_extract"):
+        found.download()
+    assert "map download: 0 of 0 MB (100%)" in caplog.text
+    assert re.search(r"map downloaded url=\S+ bytes=\d+ seconds=\d+ mb_per_s=", caplog.text)
 
 
 def test_a_fresh_copy_is_used_as_it_is(tmp_path: Path, map_bytes: bytes) -> None:
@@ -247,6 +287,60 @@ def test_a_declared_size_over_the_limit_is_refused_before_reading(tmp_path: Path
     found = map_file(httpx.Client(transport=httpx.MockTransport(handle)), tmp_path)
     with pytest.raises(MapError, match=r"5368709120 bytes, over 1000000000"):
         found.download()
+
+
+def moved_and_downgraded(map_bytes: bytes, seen: list[str]) -> httpx.Client:
+    """Redirects like Geofabrik's in December 2026: the file has moved into a folder, the
+    redirect names plain http, and -latest stands for a dated file."""
+    moved = "http://download.example/europe/testland/"
+    secure = moved.replace("http://", "https://")
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        seen.append(url)
+        replies = {
+            URL: httpx.Response(301, headers={"location": f"{moved}testland-latest.osm.pbf"}),
+            f"{URL}.md5": httpx.Response(
+                301, headers={"location": f"{moved}testland-latest.osm.pbf.md5"}
+            ),
+            f"{secure}testland-latest.osm.pbf": httpx.Response(
+                307, headers={"location": f"{moved}testland-261205.osm.pbf"}
+            ),
+            f"{secure}testland-latest.osm.pbf.md5": httpx.Response(
+                200, text=f"{md5(map_bytes)}  testland-latest.osm.pbf\n"
+            ),
+            f"{secure}testland-261205.osm.pbf": httpx.Response(200, content=map_bytes),
+        }
+        return replies.get(url, httpx.Response(404))
+
+    return httpx.Client(transport=httpx.MockTransport(handle))
+
+
+def test_redirects_are_followed_only_over_https(tmp_path: Path, map_bytes: bytes) -> None:
+    seen: list[str] = []
+    copy = map_file(moved_and_downgraded(map_bytes, seen), tmp_path).ensure_fresh()
+    assert copy.path.read_bytes() == map_bytes
+    assert "https://download.example/europe/testland/testland-261205.osm.pbf" in seen
+    assert [url for url in seen if not url.startswith("https://")] == []
+
+
+@pytest.mark.parametrize(
+    ("reply", "message"),
+    [
+        (lambda: httpx.Response(302, headers={"location": URL}), "more than 5 redirects"),
+        (lambda: httpx.Response(302), "HTTP 302 without a Location"),
+        (
+            lambda: httpx.Response(302, headers={"location": "ftp://download.example/x.osm.pbf"}),
+            "not a web address",
+        ),
+    ],
+)
+def test_a_redirect_that_leads_nowhere_safe_is_refused(
+    tmp_path: Path, reply: Callable[[], httpx.Response], message: str
+) -> None:
+    http = httpx.Client(transport=httpx.MockTransport(lambda request: reply()))
+    with pytest.raises(MapError, match=message):
+        map_file(http, tmp_path).download()
 
 
 def test_only_old_leftover_downloads_are_cleared(tmp_path: Path, map_bytes: bytes) -> None:

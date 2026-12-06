@@ -18,9 +18,12 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
+import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -50,9 +53,16 @@ _CHUNK_BYTES: Final = 1024 * 1024
 _MD5: Final = re.compile(r"^([0-9a-f]{32})\b")
 # A download left behind by a process that was stopped; younger ones may be another process's.
 _LEFTOVER_AGE: Final = timedelta(days=1)
-# Threads that unpack the file's blocks. pyosmium's default is every core but two; a few are
-# enough for a country, and fewer keep the scan's memory the same on any machine.
-_READ_THREADS: Final = 4
+# How many blocks of the file are unpacked at once (threads) and wait in each queue. A block
+# of large relations can unpack to tens of MB, and libosmium's defaults (every core but two,
+# queues of 10 and 20 blocks) took the first real scan of Ukraine past the container's 512 MB.
+# On a synthetic map of large relations, read by a slow Python loop, the relations pass
+# peaked at 714 MB with queues of 20 blocks and at 287 MB with these, at the same speed.
+_READ_THREADS: Final = 2
+_READ_QUEUE: Final = 1
+_READER_QUEUES: Final = ("OSMIUM_MAX_INPUT_QUEUE_SIZE", "OSMIUM_MAX_OSMDATA_QUEUE_SIZE")
+_MAX_REDIRECTS: Final = 5
+_PROGRESS_BYTES: Final = 100 * 1000 * 1000
 
 
 class MapError(Exception):
@@ -134,6 +144,7 @@ class MapFile:
         published = self._published_md5()
         # The name keeps the .osm.pbf ending: pyosmium tells the format by it.
         part = self.path.with_name(f".download-{uuid.uuid4().hex[:8]}-{self.path.name}")
+        started = time.monotonic()
         try:
             digest = self._fetch(part)
             # Geofabrik replaces the file once a day; one that changed during the download
@@ -144,19 +155,29 @@ class MapFile:
             part.replace(self.path)
         finally:
             part.unlink(missing_ok=True)
-        log.info("map downloaded url=%s bytes=%d", self._url, self.path.stat().st_size)
+        size = self.path.stat().st_size
+        seconds = max(time.monotonic() - started, 0.001)
+        log.info(
+            "map downloaded url=%s bytes=%d seconds=%.0f mb_per_s=%.1f",
+            self._url, size, seconds, size / seconds / 1e6,
+        )  # fmt: skip
 
     def _fetch(self, target: Path) -> str:
         digest = hashlib.md5(usedforsecurity=False)
         size = 0
         log.info("downloading the map file %s", self._url)
         try:
-            with self._http.stream("GET", self._url) as response:
+            with self._open(self._url) as response:
                 if response.status_code != httpx.codes.OK:
                     raise MapError(f"{self._url}: HTTP {response.status_code}")
                 declared = response.headers.get("content-length", "")
-                if declared.isdigit() and int(declared) > self._max_bytes:
+                total = int(declared) if declared.isdigit() else None
+                if total is not None and total > self._max_bytes:
                     raise MapError(f"{self._url}: {declared} bytes, over {self._max_bytes}")
+                # a line every tenth of the file (every 100 MB when its size is not given),
+                # so a slow download does not look like a stuck one
+                step = max(total // 10, 1) if total else _PROGRESS_BYTES
+                reported = 0
                 with target.open("wb") as out:
                     for chunk in response.iter_bytes(_CHUNK_BYTES):
                         size += len(chunk)
@@ -164,6 +185,9 @@ class MapFile:
                             raise MapError(f"{self._url}: more than {self._max_bytes} bytes")
                         digest.update(chunk)
                         out.write(chunk)
+                        if size - reported >= step:
+                            reported = size
+                            log.info("map download: %s", progress(size, total))
         except httpx.HTTPError as error:
             raise MapError(f"{self._url}: {describe_error(error)}") from error
         return digest.hexdigest()
@@ -171,21 +195,61 @@ class MapFile:
     def _published_md5(self) -> str:
         url = f"{self._url}.md5"
         try:
-            response = self._http.get(url)
+            with self._open(url) as response:
+                status = response.status_code
+                ok = status == httpx.codes.OK
+                text = response.read().decode("utf-8", errors="replace") if ok else ""
         except httpx.HTTPError as error:
             raise MapError(f"{url}: {describe_error(error)}") from error
-        if response.status_code != httpx.codes.OK:
-            raise MapError(f"{url}: HTTP {response.status_code}; the map file needs a .md5 file")
-        match = _MD5.match(response.text.strip().lower())
+        if status != httpx.codes.OK:
+            raise MapError(f"{url}: HTTP {status}; the map file needs a .md5 file")
+        match = _MD5.match(text.strip().lower())
         if match is None:
             raise MapError(f"{url}: not an md5 sum")
         return match.group(1)
+
+    @contextmanager
+    def _open(self, url: str) -> Iterator[httpx.Response]:
+        """GET `url` as a stream, following redirects only over https. Geofabrik's redirects
+        name plain-http addresses; those are asked for over https instead."""
+        for _ in range(_MAX_REDIRECTS + 1):
+            response = self._http.send(
+                self._http.build_request("GET", url), stream=True, follow_redirects=False
+            )
+            if not response.is_redirect:
+                try:
+                    yield response
+                finally:
+                    response.close()
+                return
+            response.close()
+            location = response.headers.get("location")
+            if not location:
+                raise MapError(f"{url}: HTTP {response.status_code} without a Location")
+            url = str(_https(response.url.join(location)))
+        raise MapError(f"{self._url}: more than {_MAX_REDIRECTS} redirects")
 
     def _remove_leftovers(self) -> None:
         for leftover in self.path.parent.glob(f".download-*-{self.path.name}"):
             modified = datetime.fromtimestamp(leftover.stat().st_mtime, tz=UTC)
             if self._clock() - modified > _LEFTOVER_AGE:
                 leftover.unlink(missing_ok=True)
+
+
+def progress(done: int, total: int | None) -> str:
+    """How far a download is, for a person reading the log."""
+    if not total:
+        return f"{done / 1e6:.0f} MB so far"
+    return f"{done / 1e6:.0f} of {total / 1e6:.0f} MB ({100 * done // total}%)"
+
+
+def _https(url: httpx.URL) -> httpx.URL:
+    """The same address over https: a map file never travels over plain http."""
+    if url.scheme == "https":
+        return url
+    if url.scheme != "http":
+        raise MapError(f"{url}: not a web address")
+    return url.copy_with(scheme="https", port=None if url.port in {None, 80} else url.port)
 
 
 def read_data_time(path: Path) -> datetime | None:
@@ -304,7 +368,11 @@ class _MapReader:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._pool = osmium.io.ThreadPool(num_threads=_READ_THREADS)
+        self._pool = osmium.io.ThreadPool(num_threads=_READ_THREADS, max_queue_size=_READ_QUEUE)
+        # libosmium sizes a reader's own queues only from these variables, read as it opens
+        # each file; a value set from outside wins.
+        for name in _READER_QUEUES:
+            os.environ.setdefault(name, str(_READ_QUEUE))
 
     def relations(self) -> Iterator[osmium.osm.Relation]:
         for obj in self._read(osmium.osm.RELATION, None):

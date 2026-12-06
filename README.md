@@ -14,7 +14,7 @@ The domain is a profile, a YAML file: the same engine finds leads for a recruiti
 ## What it does
 
 - **Finds firms from open data.** OpenStreetMap, from Geofabrik's daily extract of Ukraine,
-  which the service downloads at most once a week and filters itself: the profile's
+  which the service downloads about once a week and filters itself: the profile's
   categories, a website, inside the city's boundary. Each weekly run takes the next 40 firms,
   so a whole city is covered over a few weeks.
 - **Reads each firm's own website**, politely: robots.txt first, the home page and at most two
@@ -95,7 +95,8 @@ local Ollama.
    account, then `make n8n-setup`: it imports the three workflows and their credentials,
    publishes them and restarts n8n, which applies them.
 5. **Run.** In n8n open *Lead radar* and press *Execute*, or wait for Monday. The first run
-   downloads the map file, a few minutes; later runs reuse it for a week.
+   downloads the map file: 842 MB, about 23 minutes at 0.6 MB/s, the speed of the first
+   real download. Later runs reuse it for six days.
 
 `docker compose exec lead-radar lead-radar doctor` checks the token, the profiles, the database
 and the model.
@@ -136,7 +137,8 @@ scripts/n8n-setup.sh --set area_relation_id=2032280 --set area_label=Львів
 The chat id for Telegram is in the *Lead radar · notify* workflow's Config node.
 
 The map file is set in `.env`: `LEAD_RADAR_MAP_URL` (any Geofabrik extract; a city outside
-Ukraine needs the one that contains it) and `LEAD_RADAR_MAP_MAX_AGE_DAYS` (7).
+Ukraine needs the one that contains it) and `LEAD_RADAR_MAP_MAX_AGE_DAYS` (6, so that the
+weekly run always gets a fresh copy).
 
 ## Models
 
@@ -219,7 +221,8 @@ its prompt, and once more by the score. 15 of the 18 came out A. They are now co
 
 - **OpenStreetMap** data is open under the ODbL: use is free with the attribution
   "© OpenStreetMap contributors". The extract comes from Geofabrik's free download server,
-  once a week at most, checked against the `.md5` file published beside it.
+  about once a week, over https only and checked against the `.md5` file published beside
+  it.
 - **No Overpass server.** The main one, overpass-api.de, is for the OpenStreetMap community,
   and its policy rules out commercial use in nearly all cases; the free alternatives were
   months out of date or failing. The story is in [docs/DECISIONS.md](docs/DECISIONS.md).

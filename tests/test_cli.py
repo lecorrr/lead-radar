@@ -145,7 +145,7 @@ def test_doctor_reports_each_piece(
     assert "ok   model: rules baseline" in out
     assert (
         "ok   map: none yet; the first search downloads "
-        "https://download.geofabrik.de/europe/ukraine-latest.osm.pbf" in out
+        "https://download.geofabrik.de/europe/ukraine/ukraine-latest.osm.pbf" in out
     )
 
 

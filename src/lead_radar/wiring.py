@@ -123,11 +123,8 @@ def map_file(settings: Settings, http: httpx.Client) -> MapFile:
 @asynccontextmanager
 async def open_firm_finder(settings: Settings) -> AsyncIterator[FirmFinder]:
     """A FirmFinder with its download client; the client is closed on exit."""
-    with httpx.Client(
-        timeout=MAP_TIMEOUT,
-        follow_redirects=True,
-        headers={"User-Agent": settings.user_agent},
-    ) as http:
+    # MapFile follows redirects itself, only over https
+    with httpx.Client(timeout=MAP_TIMEOUT, headers={"User-Agent": settings.user_agent}) as http:
         yield FirmFinder(map_file(settings, http), settings.map_dir / "scans")
 
 

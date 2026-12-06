@@ -61,9 +61,10 @@ class Settings(BaseSettings):
     max_page_bytes: int = Field(default=1_500_000, ge=10_000, le=10_000_000)
     # The OpenStreetMap extract the firms are read from. Geofabrik publishes a .md5 file beside
     # each one, and the download is checked against it.
-    map_url: str = "https://download.geofabrik.de/europe/ukraine-latest.osm.pbf"
+    map_url: str = "https://download.geofabrik.de/europe/ukraine/ukraine-latest.osm.pbf"
     map_dir: Path = PROJECT_ROOT / "data" / "map"
-    map_max_age_days: int = Field(default=7, ge=1, le=90)
+    # 6, not 7: the copy of last week's run is a little under 7 days old at the next one
+    map_max_age_days: int = Field(default=6, ge=1, le=90)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     @field_validator("map_url")

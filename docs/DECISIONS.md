@@ -22,7 +22,7 @@ code: `recruiting-agency.yaml` is the second domain, with a careers page as a re
 ## 2. Where the firms come from: OpenStreetMap
 
 **Chosen:** OpenStreetMap, read from Geofabrik's daily extract of Ukraine (842 MB), which the
-service downloads at most once a week and filters itself: the profile's `office=*` tags, a
+service downloads about once a week and filters itself: the profile's `office=*` tags, a
 website, and inside the area's boundary.
 
 **Why:** it is open data that may be used commercially with attribution, it carries websites,
@@ -51,8 +51,9 @@ cannot carry a weekly job in late 2026:
 | Staying on private.coffee with retries | months-old data, and runs that keep failing |
 | osmium-tool, the command line program | the same work with a system package to install; pyosmium comes with the Python lock file |
 
-**Trade-off:** the first search downloads 842 MB and the copy is up to a week old (the file
-itself is a day old when downloaded). Geofabrik asks for reasonable use; once a week is.
+**Trade-off:** the weekly refresh downloads 842 MB, about 23 minutes at 0.6 MB/s, the speed
+of the first real download, and the copy is up to a week old (the file itself is a day old
+when downloaded). Geofabrik asks for reasonable use; once a week is.
 
 **Rejected, after reading their terms:**
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.2 (2026-12-06)
+
+- The map file is downloaded over https only, redirects included. Geofabrik has moved
+  Ukraine's file to `europe/ukraine/`, and its redirect from the old address names a
+  plain-http one; the first real download followed it, so the file and its checksum came
+  unencrypted. A redirect to http is now asked for over https, and the default address is the
+  new one.
+- The download logs a line every tenth of the file, and its time and speed at the end: the
+  first real one ran at 0.6 MB/s with no output for over 20 minutes, which looked stuck.
+- A copy of the map is used for 6 days instead of 7 (`LEAD_RADAR_MAP_MAX_AGE_DAYS`). The
+  weekly run comes a little under 7 days after the last download, so with 7 the map was only
+  refreshed every other week.
+- *Find firms* in n8n waits up to 45 minutes instead of 20, for the weekly download at that
+  speed.
+- The first real scan of Ukraine was killed for memory (510 MB, over the container's 512 MB
+  limit) right after the download. A block of large relations unpacks to tens of MB, and
+  libosmium unpacked several at once with up to 20 waiting. The scan now unpacks two at a
+  time with one waiting (`OSMIUM_MAX_INPUT_QUEUE_SIZE` and `OSMIUM_MAX_OSMDATA_QUEUE_SIZE`,
+  set unless already set), which cut the peak on a synthetic map of large relations from
+  714 MB to 287 MB, and the service's container has 1 GB.
+
 ## 0.2.1 (2026-12-06)
 
 - The image installs libexpat1. pyosmium's wheel loads it from the system and the slim Python

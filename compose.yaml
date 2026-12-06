@@ -10,7 +10,7 @@ x-logging: &logging
 services:
   lead-radar:
     build: .
-    image: lead-radar:0.2.1
+    image: lead-radar:0.2.2
     environment:
       LEAD_RADAR_API_TOKEN: ${LEAD_RADAR_API_TOKEN:?run lead-radar make-env}
       LEAD_RADAR_MODEL: ${LEAD_RADAR_MODEL:-openai}
@@ -20,9 +20,9 @@ services:
       LEAD_RADAR_OLLAMA_MODEL: ${LEAD_RADAR_OLLAMA_MODEL:-gemma4:12b}
       LEAD_RADAR_DB_PATH: /data/lead-radar.sqlite3
       # The OpenStreetMap extract the firms come from, downloaded into /data/map at most weekly
-      LEAD_RADAR_MAP_URL: ${LEAD_RADAR_MAP_URL:-https://download.geofabrik.de/europe/ukraine-latest.osm.pbf}
+      LEAD_RADAR_MAP_URL: ${LEAD_RADAR_MAP_URL:-https://download.geofabrik.de/europe/ukraine/ukraine-latest.osm.pbf}
       LEAD_RADAR_MAP_DIR: /data/map
-      LEAD_RADAR_MAP_MAX_AGE_DAYS: ${LEAD_RADAR_MAP_MAX_AGE_DAYS:-7}
+      LEAD_RADAR_MAP_MAX_AGE_DAYS: ${LEAD_RADAR_MAP_MAX_AGE_DAYS:-6}
     # Ollama on this machine, when LEAD_RADAR_MODEL=ollama (see README, "A local model")
     extra_hosts: ["host.docker.internal:host-gateway"]
     volumes:
@@ -32,7 +32,8 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
-    mem_limit: 512m
+    # the service and a `lead-radar firms` beside it each scan the map file in a few hundred MB
+    mem_limit: 1g
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 10s

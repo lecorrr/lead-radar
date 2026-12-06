@@ -6,7 +6,7 @@
 n8n "Lead radar" (weekly schedule, or by hand)
   Config ─► POST /api/v1/firms (profile, area) ─► lead-radar service
                      the area's firms from the OpenStreetMap extract, which the service
-                     downloads from Geofabrik at most weekly and reads with pyosmium
+                     downloads from Geofabrik about once a week and reads with pyosmium
   ─► Firms to batches (Code) ─► POST /api/v1/qualify, 8 firms per call ─► lead-radar service
   ─► Leads to Airtable records (Code) ─► upsert to Airtable, 10 per call, merged on "Lead key"
   ─► Digest (Code) ─► "Lead radar · notify" sub-workflow ─► Telegram
@@ -51,17 +51,25 @@ adapter, no service and no wiring.
 
 1. **The map file** (`osm_extract.MapFile`): a copy of Geofabrik's Ukraine extract (842 MB,
    rebuilt daily) in `LEAD_RADAR_MAP_DIR`. A copy is used for up to
-   `LEAD_RADAR_MAP_MAX_AGE_DAYS` (7); the next search after that downloads it again. A
-   download goes to a temporary file, must match the `.md5` file published beside it (the sum
+   `LEAD_RADAR_MAP_MAX_AGE_DAYS` (6): the weekly run comes a little under seven days after
+   the last download, so with 6 it always gets a fresh copy. The download logs its progress
+   every tenth of the file and its speed at the end: the first real one ran at 0.6 MB/s,
+   about 23 minutes for the file, so *Find firms* in n8n waits up to 45 minutes. Every
+   request is https, redirects included: Geofabrik's redirects name plain-http addresses, and
+   those are asked for over https instead. A download goes to a temporary file, must match the `.md5` file published beside it (the sum
    from before or after the download, since Geofabrik rebuilds the file once a day), must be
    readable by pyosmium, and only then replaces the copy. When a refresh fails, the old copy
    is used and a warning logged; with no copy at all, the search fails and says why.
 2. **The scan** (`osm_extract.scan_area`): five passes over the file, each filtered in C++:
    relations (the area's boundary, and firms mapped as relations), ways with the profile's
    tags, the outline's ways by id, nodes with the tags, and the locations of the nodes those
-   ways need. Python sees only those objects, and the passes share four reading threads. On
-   a synthetic file of 22 million objects (74 MB) the scan took 2.6 s on two cores, and the
-   whole process peaked at 111 MB; Ukraine's file is about ten times that size.
+   ways need. Python sees only those objects. Memory is set by how many blocks of the file
+   are unpacked at once, not by its size: a block of large relations can unpack to tens of
+   MB, and with libosmium's defaults (a thread per core, queues of up to 20 blocks) the first
+   real scan of Ukraine went past the container's 512 MB and was killed. The passes now use
+   two threads and queues of one block: on a synthetic map of large relations, read by a slow
+   loop, the peak fell from 714 MB to 287 MB at the same speed, and the container has 1 GB.
+   On a synthetic file of 22 million objects (74 MB) the scan took 2.6 s on two cores.
 3. **The area** (`osm.build_area`): the boundary relation's outer and inner ways joined end to
    end into closed rings. A way missing from the file, or a gap, is an error that names the
    relation. A point is inside by the even-odd rule over all rings, so a hole needs no role.
@@ -134,8 +142,8 @@ What can go wrong, and what was decided:
 | A huge page or a slow site stalls a run | 1.5 MB per page, 10 s per request, 90 s per firm, 4 firms at a time, 512 KB request bodies |
 | Personal data is collected without need | Company-level data only: role mailboxes, business phones, no names. Each lead keeps its source link and check date. `dnc add` blocks a site and deletes what was stored. Nothing is sent to a firm automatically |
 | Secrets leak | `.env` is git-ignored; n8n credentials are imported from a temporary file that the setup deletes; tokens are never logged |
-| A source is overloaded by us, or used against its terms | The map comes from Geofabrik's free downloads, at most once a week; no query server is asked (see docs/DECISIONS.md on Overpass). Websites: robots.txt honoured, an identifying User-Agent, at most 4 requests per site |
-| A broken or swapped map download | https only; the file must match the `.md5` published beside it and be readable by pyosmium before it replaces the copy; at most 4 GB; a failed refresh keeps the old copy |
+| A source is overloaded by us, or used against its terms | The map comes from Geofabrik's free downloads, about once a week; no query server is asked (see docs/DECISIONS.md on Overpass). Websites: robots.txt honoured, an identifying User-Agent, at most 4 requests per site |
+| A broken or swapped map download | https only, redirects included (an http address in a redirect is asked for over https); the file must match the `.md5` published beside it and be readable by pyosmium before it replaces the copy; at most 4 GB; a failed refresh keeps the old copy |
 
 ## Decisions
 

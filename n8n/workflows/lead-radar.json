@@ -126,7 +126,7 @@
         "specifyBody": "json",
         "jsonBody": "={{ JSON.stringify({ profile: $json.profile, area_relation_id: $json.area_relation_id, area_label: $json.area_label }) }}",
         "options": {
-          "timeout": 1200000
+          "timeout": 2700000
         }
       },
       "id": "c93e5bfb-0352-5dd2-a629-22780d99f359",
@@ -143,7 +143,7 @@
           "name": "Lead radar API"
         }
       },
-      "notes": "The first search downloads the map file (about 850 MB for Ukraine) and can take minutes.",
+      "notes": "Once a week the search downloads the map file again (842 MB for Ukraine). At 0.6 MB/s, the speed of the first real download, that is about 23 minutes; other searches take seconds.",
       "retryOnFail": true,
       "maxTries": 2,
       "waitBetweenTries": 5000
