@@ -20,7 +20,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --locked --no-editable
 
 FROM ${PYTHON_IMAGE}
-RUN groupadd --system --gid 10001 app \
+# pyosmium's wheel loads the system's libexpat, which the slim image leaves out.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends libexpat1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app \
     && mkdir /data && chown 10001:10001 /data
 COPY --from=build /app/.venv /app/.venv

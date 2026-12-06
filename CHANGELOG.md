@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.1 (2026-12-06)
+
+- The image installs libexpat1. pyosmium's wheel loads it from the system and the slim Python
+  image leaves it out, so the 0.2.0 service stopped at start with "libexpat.so.1: cannot open
+  shared object file".
+- CI builds the image and checks that the service starts in it and answers `/health`. The
+  tests run on the runner's Ubuntu, which has the library, so they could not see this.
+
 ## 0.2.0 (2026-12-06)
 
 The firms now come from a map file instead of an Overpass server. The second live run stopped
