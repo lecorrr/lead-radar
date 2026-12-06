@@ -143,7 +143,7 @@
           "name": "Lead radar API"
         }
       },
-      "notes": "Once a week the search downloads the map file again (842 MB for Ukraine). At 0.6 MB/s, the speed of the first real download, that is about 23 minutes; other searches take seconds.",
+      "notes": "Once a week the search downloads the map file again (about 890 MB for Ukraine), which took 23 minutes the first time; other searches take seconds.",
       "retryOnFail": true,
       "maxTries": 2,
       "waitBetweenTries": 5000

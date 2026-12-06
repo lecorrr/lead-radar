@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.3 (2026-12-06)
+
+Documentation only, with the numbers of the first run on the map file (0.2.2, Kyiv):
+
+- README: 40 of Kyiv's 75 firms with a website taken, 37 checked, 16 qualified (A 12, B 3,
+  C 1), 21 turned down, 9 of them because the website did not answer; the model's cost per
+  firm ($0.00053); and a limit: the model's fit for qualified firms is mostly 80 or more, so
+  most leads come out A unless `priority_a_at` is raised.
+- ARCHITECTURE and DECISIONS: the real download (887 MB in 22 min 47 s) and what the map holds
+  (2,229 tagged objects in Ukraine, 334 in Kyiv, 75 with a name and a website).
+- README: a run soon after another skips the firms that one checked (they are checked again
+  after 90 days, or 7 when the site did not answer), and how to start the database afresh to
+  check them again.
+
 ## 0.2.2 (2026-12-06)
 
 - The map file is downloaded over https only, redirects included. Geofabrik has moved

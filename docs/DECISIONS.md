@@ -21,7 +21,7 @@ code: `recruiting-agency.yaml` is the second domain, with a careers page as a re
 
 ## 2. Where the firms come from: OpenStreetMap
 
-**Chosen:** OpenStreetMap, read from Geofabrik's daily extract of Ukraine (842 MB), which the
+**Chosen:** OpenStreetMap, read from Geofabrik's daily extract of Ukraine (887 MB), which the
 service downloads about once a week and filters itself: the profile's `office=*` tags, a
 website, and inside the area's boundary.
 
@@ -51,8 +51,8 @@ cannot carry a weekly job in late 2026:
 | Staying on private.coffee with retries | months-old data, and runs that keep failing |
 | osmium-tool, the command line program | the same work with a system package to install; pyosmium comes with the Python lock file |
 
-**Trade-off:** the weekly refresh downloads 842 MB, about 23 minutes at 0.6 MB/s, the speed
-of the first real download, and the copy is up to a week old (the file itself is a day old
+**Trade-off:** the weekly refresh downloads 887 MB, which took 22 min 47 s the first time
+(0.65 MB/s), and the copy is up to a week old (the file itself is a day old
 when downloaded). Geofabrik asks for reasonable use; once a week is.
 
 **Rejected, after reading their terms:**
@@ -81,7 +81,7 @@ and change: a new source or a different CRM is a node. The judgement (the prompt
 on the answer, the scoring, the do-not-contact list, the traces) needs tests and an eval, which
 is far easier in Python. The two meet in one small, typed API.
 
-Reading the map moved into the service when Overpass gave way to a map file: an 842 MB file
+Reading the map moved into the service when Overpass gave way to a map file: an 887 MB file
 needs a library, a cache and tests, which a Code node cannot give.
 
 **Considered:** everything in n8n (the checks would live in Code nodes, hard to test and

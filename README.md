@@ -68,7 +68,7 @@ LEAD_RADAR_WEB_FIXTURES=$PWD/evals/sites LEAD_RADAR_DB_PATH=/tmp/demo.sqlite3 \
   uv run lead-radar qualify --input /tmp/firms.json --model baseline --json
 ```
 
-The firms of a city, straight from the map (the first time this downloads 842 MB into
+The firms of a city, straight from the map (the first time this downloads about 890 MB into
 `data/map/`):
 
 ```
@@ -90,13 +90,13 @@ local Ollama.
 3. **Start.** `make up` builds the service and starts it with n8n. Only n8n's editor gets a
    port on this machine, 127.0.0.1:5678; if another program already uses it, set `N8N_PORT`
    in `.env`. n8n reaches the service inside Docker's network. The map file goes into the
-   service's volume: 842 MB, downloaded by the first run.
+   service's volume: about 890 MB, downloaded by the first run.
 4. **Load n8n.** Open http://localhost:5678 (or your `N8N_PORT`) once to create n8n's owner
    account, then `make n8n-setup`: it imports the three workflows and their credentials,
    publishes them and restarts n8n, which applies them.
 5. **Run.** In n8n open *Lead radar* and press *Execute*, or wait for Monday. The first run
-   downloads the map file: 842 MB, about 23 minutes at 0.6 MB/s, the speed of the first
-   real download. Later runs reuse it for six days.
+   downloads the map file: about 890 MB, which took 23 minutes the first time (0.65 MB/s).
+   Later runs reuse it for six days.
 
 `docker compose exec lead-radar lead-radar doctor` checks the token, the profiles, the database
 and the model.
@@ -144,7 +144,7 @@ weekly run always gets a fresh copy).
 
 | `LEAD_RADAR_MODEL` | | |
 |---|---|---|
-| `openai` (default) | `gpt-6-luna` through the Responses API, strict JSON schema, nothing stored at OpenAI | measured on 37 firms in Kyiv: about 3,700 tokens in and 370 out per firm, $0.00055 a firm, so about $0.55 per 1,000 |
+| `openai` (default) | `gpt-6-luna` through the Responses API, strict JSON schema, nothing stored at OpenAI | measured on 28 firms in Kyiv on 6 December 2026: about 3,500 tokens in and 380 out per firm, $0.00053 a firm, so about $0.53 per 1,000 |
 | `ollama` | a local model, default `gemma4:12b` (about 8 GB of VRAM) | free; nothing leaves the machine |
 | `baseline` | rules and no model: keyword hits pick the pitch, site sentences are the reasons | free; the score a model has to beat |
 
@@ -213,9 +213,24 @@ docker compose exec lead-radar lead-radar firms --area 421866
 
 lists the firms the map gives for an area, with the date of the map data.
 
-The first run in Kyiv found 37 firms with a website: 18 qualified, and it showed that the
-careers page and the client portal were counted twice, once by the model, which sees them in
-its prompt, and once more by the score. 15 of the 18 came out A. They are now counted once.
+A firm is checked again only after 90 days, or after 7 when its website did not answer
+(`recheck_after_days` and `recheck_unreachable_after_days` in the profile), so a run soon
+after another skips the firms that one checked. To check them again, for a demo or after
+changing the profile, start the service's database afresh. That also empties the
+do-not-contact list; the map file and Airtable stay.
+
+```
+docker compose exec lead-radar rm /data/lead-radar.sqlite3
+docker compose restart lead-radar
+```
+
+The first run in Kyiv (Overpass, 0.1.2) qualified 18 of 37 firms, and 15 of the 18 came out
+A: the careers page and the client portal were counted twice, once by the model, which sees
+them in its prompt, and once more by the score. They are now counted once. The first run on
+the map file (0.2.2) took 40 of Kyiv's 75 firms with a website and checked 37: 16 qualified
+(A 12, B 3, C 1) and 21 were turned down, 9 of them because their website did not answer.
+Notaries, an online lender, a loan aggregator, a rental platform and a large insurer were
+among those turned down.
 
 ## Data and the rules it keeps
 
@@ -242,12 +257,16 @@ its prompt, and once more by the score. 15 of the 18 came out A. They are now co
 - OpenStreetMap does not list every firm, and in Ukrainian cities offices are mapped unevenly.
   The summary says how many firms were found; a thin area is a reason to add a source, not to
   scrape one (see ARCHITECTURE.md, "Another lead source").
-- The map copy is up to a week old. When Geofabrik cannot be reached, the old copy is used
+- The map copy is up to six days old. When Geofabrik cannot be reached, the old copy is used
   and the service logs a warning; only without any copy does *Find firms* fail (a scheduled
   run then sends an alert through the error workflow).
-- Websites on the map go stale: on the first run in Kyiv, 11 of 37 did not answer (a failed
-  name lookup, no connection, a server error). A site that https cannot reach is tried once
-  over plain http; the summary counts the ones that still did not answer.
+- The model's fit for the firms that qualify is mostly 80 or more (68 to 91, median 82, on
+  the first map run), so most leads come out A. `priority_a_at` in the profile sets where A
+  starts; 85 would have made 5 of those 16 an A.
+- Websites on the map go stale: on the first map run in Kyiv, 9 of 37 did not answer (5
+  failed name lookups, 2 broken certificates, a server error and a refusal). A site that https
+  cannot reach is tried once over plain http; the summary counts the ones that still did not
+  answer.
 - A reason's quote must be on the site, but nothing checks that it supports the reason: a
   slogan can stand in for evidence. The person reading the lead is that check.
 - Text hidden by a page's stylesheet, rather than by its markup, reaches the model. The quote

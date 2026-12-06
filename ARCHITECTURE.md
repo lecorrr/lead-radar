@@ -49,12 +49,12 @@ adapter, no service and no wiring.
 
 ## Finding the firms
 
-1. **The map file** (`osm_extract.MapFile`): a copy of Geofabrik's Ukraine extract (842 MB,
+1. **The map file** (`osm_extract.MapFile`): a copy of Geofabrik's Ukraine extract (887 MB,
    rebuilt daily) in `LEAD_RADAR_MAP_DIR`. A copy is used for up to
    `LEAD_RADAR_MAP_MAX_AGE_DAYS` (6): the weekly run comes a little under seven days after
    the last download, so with 6 it always gets a fresh copy. The download logs its progress
-   every tenth of the file and its speed at the end: the first real one ran at 0.6 MB/s,
-   about 23 minutes for the file, so *Find firms* in n8n waits up to 45 minutes. Every
+   every tenth of the file and its speed at the end: the first real one took 22 min 47 s at
+   0.65 MB/s, so *Find firms* in n8n waits up to 45 minutes. Every
    request is https, redirects included: Geofabrik's redirects name plain-http addresses, and
    those are asked for over https instead. A download goes to a temporary file, must match the `.md5` file published beside it (the sum
    from before or after the download, since Geofabrik rebuilds the file once a day), must be
@@ -78,7 +78,9 @@ adapter, no service and no wiring.
 4. **Candidates** (`osm.firms`): an object counts when it has one of the profile's tags, a name
    (`name`, `name:uk` or `name:en`) and a website (`website` or `contact:website`). The first
    value of a `;` list is used, values are cut to the candidate's limits, and the list is
-   sorted by map id, so n8n's weekly cursor points at the same place each time.
+   sorted by map id, so n8n's weekly cursor points at the same place each time. On the real
+   file of 5 December: 2,229 objects in Ukraine with the automation profile's tags, 334 of
+   them inside Kyiv, 75 with a name and a website.
 5. **Saved scans**: each scan is saved in `scans/` beside the map file, named by the copy, the
    area and the profile's tags. The next search on the same copy reads it instead of the
    file; a new copy drops the old scans.

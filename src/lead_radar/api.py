@@ -100,7 +100,7 @@ async def profile(name: str, request: Request) -> ProfileSummary:
 @routes.post("/firms")
 async def find_firms(body: FirmsRequest, request: Request) -> FirmsResponse:
     """The firms of a profile in an area, from the map file. The first search downloads the
-    file (about 850 MB for Ukraine) and can take minutes; later ones reuse it."""
+    file (about 890 MB for Ukraine) and can take half an hour; later ones reuse it."""
     try:
         found = _qualifier(request).profile(body.profile)
         return await _finder(request).find(found, body.area_relation_id, body.area_label)
