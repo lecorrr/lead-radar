@@ -1,0 +1,52 @@
+# The same engine for another domain: a recruiting agency looking for companies that hire now.
+name: recruiting-agency
+label: Recruiting agency
+agency: >-
+  A recruiting agency. We fill professional and back-office roles for companies that hire
+  regularly: we source and screen candidates and deliver a shortlist within two weeks.
+ideal_customer: >-
+  A company of roughly 20 to 500 people that is hiring now, as its own careers or vacancies page
+  shows, for roles that take time to fill: accountants, lawyers, logistics specialists, sales
+  people or engineers. Not a recruiting or staffing agency itself.
+osm:
+  - {tag: office=company, label: company office}
+  - {tag: office=it, label: IT company}
+  - {tag: office=logistics, label: logistics company}
+  - {tag: office=accountant, label: accounting firm}
+  - {tag: office=insurance, label: insurance company}
+  - {tag: office=financial, label: financial services firm}
+exclude_chains: true
+# Without a careers page there is nothing to pitch, so the model is not asked.
+required_signals: [hiring]
+exclude_keywords:
+  - кадрове агентство
+  - рекрутингова агенція
+  - підбір персоналу
+  - recruiting agency
+  - staffing agency
+pitches:
+  - id: shortlist
+    label: Candidate shortlist
+    description: We source and screen candidates for an open role and deliver the best five.
+    keywords: [вакансі, шукаємо, hiring, we are looking, join our team, приєднуйся]
+  - id: volume-hiring
+    label: Volume hiring
+    description: Several similar roles filled at once for a team that is growing fast.
+    keywords: [розширюємо команду, кілька вакансій, growing team, several positions]
+scoring:
+  qualify_at: 60
+  priority_b_at: 70
+  priority_a_at: 80
+  hiring_bonus: 0
+  no_client_portal_bonus: 0
+  no_contact_penalty: 25
+  size: {solo: -40, small: -10, medium: 5, large: 0, unknown: 0}
+opener_fallback:
+  uk: >-
+    Добрий день! Бачимо, що {name} зараз розширює команду. Ми допомагаємо закривати такі вакансії
+    швидше: знаходимо й перевіряємо кандидатів. Чи доречно буде коротко поговорити?
+  en: >-
+    Hello! We see that {name} is growing its team. We help fill roles like these faster by
+    finding and screening candidates. Would a short call be useful?
+recheck_after_days: 30
+recheck_unreachable_after_days: 7

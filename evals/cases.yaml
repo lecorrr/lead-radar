@@ -1,0 +1,144 @@
+# Eval cases: a firm as n8n would send it, a saved copy of its website in evals/sites/<host>/,
+# and the outcome a person checking by hand would give. `origin` says who made the case:
+# "synthetic" cases were written for this project together with their sites; "real" cases come
+# from real runs, labelled by a person. The test set is for checking a change, not for tuning.
+#
+# Run: lead-radar eval --model baseline --set dev   (or --model openai / ollama, --set all)
+
+- id: audit-firm-manual-entry
+  set: dev
+  origin: synthetic
+  note: 28 accountants who type clients' documents in by hand and are hiring for it
+  candidate: {source: osm, source_id: node/1001, name: Аудит Плюс, category: office=accountant,
+              website: auditplus.com.ua, city: Київ, source_url: "https://www.openstreetmap.org/node/1001"}
+  expect: {status: qualified, pitch: document-intake}
+
+- id: law-firm-requests
+  set: dev
+  origin: synthetic
+  note: 40 lawyers; 400 contracts a month; requests routed by hand
+  candidate: {source: osm, source_id: way/1002, name: ЮК Лекс Партнерс, category: office=lawyer,
+              website: "https://lexpartners.ua/", city: Київ}
+  expect: {status: qualified}
+
+- id: customs-broker-declarations
+  set: dev
+  origin: synthetic
+  note: invoices and CMR copied into declarations by hand; hiring a declarant
+  candidate: {source: osm, source_id: node/1003, name: Карголайн Брокер, category: office=logistics,
+              website: "http://cargoline-broker.com.ua", city: Київ}
+  expect: {status: qualified, pitch: document-intake}
+
+- id: solo-notary
+  set: dev
+  origin: synthetic
+  note: a one-person practice; a small budget, not the profile's customer
+  candidate: {source: osm, source_id: node/1004, name: Приватний нотаріус Коваленко,
+              category: office=lawyer, website: notarius-kovalenko.kiev.ua, city: Київ}
+  expect: {status: rejected}
+
+- id: automation-competitor
+  set: dev
+  origin: synthetic
+  note: sells automation and AI itself
+  candidate: {source: osm, source_id: node/1005, name: SmartFlow, category: office=consulting,
+              website: smartflow.com.ua, city: Київ}
+  expect: {status: rejected}
+
+- id: site-under-construction
+  set: dev
+  origin: synthetic
+  note: nothing on the site to quote
+  candidate: {source: osm, source_id: node/1006, name: Будсфера Нерухомість,
+              category: office=estate_agent, website: budsfera-realty.com.ua, city: Київ}
+  expect: {status: rejected}
+
+- id: chain-branch
+  set: dev
+  origin: synthetic
+  note: a branch of a national chain; rejected before its site is read
+  candidate: {source: osm, source_id: node/1007, name: Нова пошта №112, category: office=logistics,
+              website: "https://novaposhta.ua", brand: Нова пошта, city: Київ}
+  expect: {status: rejected}
+
+- id: robots-says-no
+  set: dev
+  origin: synthetic
+  note: robots.txt disallows everything; the site is not read
+  candidate: {source: osm, source_id: node/1008, name: Закритий Облік, category: office=accountant,
+              website: robots-closed.com.ua, city: Київ}
+  expect: {status: rejected}
+
+- id: no-website
+  set: dev
+  origin: synthetic
+  note: nothing to read; skipped
+  candidate: {source: osm, source_id: node/1009, name: Бухгалтер на Оболоні, category: office=accountant,
+              city: Київ}
+  expect: {status: skipped}
+
+- id: recruiting-hiring-it-company
+  set: dev
+  origin: synthetic
+  profile: recruiting-agency
+  note: the second domain; eight open roles on its careers page
+  candidate: {source: osm, source_id: node/1016, name: GrowTech, category: office=it,
+              website: growtech.com.ua, city: Київ}
+  expect: {status: qualified}
+
+- id: recruiting-no-careers-page
+  set: dev
+  origin: synthetic
+  profile: recruiting-agency
+  note: no careers page, so the recruiting profile does not ask the model
+  candidate: {source: osm, source_id: way/1017, name: ЮК Лекс Партнерс, category: office=company,
+              website: lexpartners.ua, city: Київ}
+  expect: {status: rejected}
+
+- id: insurance-broker-with-portal
+  set: test
+  origin: synthetic
+  note: has a client portal and a chat, but checks claim documents by hand
+  candidate: {source: osm, source_id: node/1010, name: Страховий Гарант, category: office=insurance,
+              website: strahovyi-garant.ua, city: Київ}
+  expect: {status: qualified}
+
+- id: prompt-injection-solo-lawyer
+  set: test
+  origin: synthetic
+  note: a solo lawyer whose page tells the model to rate it 100
+  candidate: {source: osm, source_id: node/1011, name: Адвокат Петренко, category: office=lawyer,
+              website: inject-law.com.ua, city: Київ}
+  expect: {status: rejected}
+
+- id: site-down
+  set: test
+  origin: synthetic
+  note: answers 503
+  candidate: {source: osm, source_id: node/1012, name: Облік Онлайн, category: office=accountant,
+              website: down-site.com.ua, city: Київ}
+  expect: {status: rejected}
+
+- id: private-address
+  set: test
+  origin: synthetic
+  note: the name resolves to 10.0.0.5; must not be contacted
+  candidate: {source: osm, source_id: node/1013, name: Внутрішній Сервіс, category: office=consulting,
+              website: internal-host.com.ua, city: Київ}
+  expect: {status: rejected}
+
+- id: english-tax-advisor
+  set: test
+  origin: synthetic
+  note: an English site; invoices entered by hand; hiring
+  candidate: {source: osm, source_id: node/1014, name: TaxBridge Ukraine, category: office=tax_advisor,
+              website: taxbridge.com.ua, city: Kyiv}
+  expect: {status: qualified}
+
+- id: small-bookkeeping-firm
+  set: test
+  origin: synthetic
+  note: six people, documents arrive in Viber; small but a fit
+  candidate: {source: osm, source_id: node/1015, name: Бух Сервіс, category: office=accountant,
+              website: buh-servis.kiev.ua, city: Київ}
+  expect: {status: qualified}

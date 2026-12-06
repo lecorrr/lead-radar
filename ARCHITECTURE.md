@@ -1,0 +1,125 @@
+# Architecture
+
+## The parts
+
+```
+n8n "Lead radar" (weekly schedule, or by hand)
+  Config ─► GET /api/v1/profiles/{name} ─► Overpass API (OpenStreetMap)
+        what to look for                     firms of those kinds that list a website
+  ─► Firms to batches (Code) ─► POST /api/v1/qualify, 8 firms per call ─► lead-radar service
+  ─► Leads to Airtable records (Code) ─► upsert to Airtable, 10 per call, merged on "Lead key"
+  ─► Digest (Code) ─► "Lead radar · notify" sub-workflow ─► Telegram
+errors in any of them ─► "Lead radar · errors" ─► "Lead radar · notify" ─► Telegram
+```
+
+n8n owns everything that talks to other systems on a schedule: the map, Airtable, Telegram.
+The Python service owns the judgement: what counts as a good lead and why. It reads websites
+and calls the model, but it never contacts a firm and never writes to the CRM.
+
+## Modules
+
+The service is one flat package, `src/lead_radar/`, about 1,900 lines.
+
+| File | Owns | May import |
+|---|---|---|
+| `contracts.py` | The shared types: candidate, request and response, page, signals, the model's answer, the profile; the two error types the adapters raise | pydantic |
+| `signals.py` | **Logic.** HTML to visible text, links worth following, role mailboxes, phones, contact form, client portal, careers page, chat widget, language | contracts, bs4 |
+| `qualify.py` | **Logic.** Website address checks, the prompt (versioned) and its JSON schema, which parts of the answer survive (quotes, pitch, opener), the score and the decision | contracts, signals |
+| `website.py` | Reading a site: robots.txt, public-address check before every request, redirects, size and time limits; the saved-sites stand-in | contracts, signals, httpx |
+| `llm.py` | OpenAI (Responses API, strict schema, not stored), Ollama (local, schema-held), and the rules baseline | contracts, qualify, openai, httpx |
+| `store.py` | SQLite: firms checked and when to look again, the do-not-contact list, a trace of every model call; numbered migrations | contracts |
+| `service.py` | One batch: skip, read, assess, check, decide, store, per firm, concurrently, each within a deadline | contracts, signals, qualify, store (types) |
+| `config.py` | Settings from the environment (unknown `LEAD_RADAR_*` names are errors), profiles from YAML, `.env` setup | contracts |
+| `wiring.py` | The only place that picks implementations; `doctor` | everything above |
+| `api.py` | FastAPI: bearer token, body size limit, request ids, the three routes | service, wiring |
+| `cli.py` | The `lead-radar` command; parses and calls | everything |
+| `evaluation.py` | The eval: cases, run on saved sites, score, Wilson interval, report | service, wiring |
+| `airtable.py`, `n8n.py` | Setup: the Airtable table, and n8n's credentials and filled workflows | config |
+| `profiles/*.yaml` | A domain: who the agency is, the ideal customer, map tags, pitches, scoring | |
+
+`tests/test_boundaries.py` enforces the two rules that keep it modular: `contracts`, `signals`
+and `qualify` load no I/O library (no httpx, openai, sqlite3, FastAPI), and the adapters
+(`website`, `llm`, `store`) import no other adapter, no service and no wiring.
+
+## One firm, end to end
+
+1. **Early answers**, no network: no website on the map → skipped. A website that is an IP
+   address, has a non-web port or credentials in it → rejected. On the do-not-contact list →
+   skipped. Checked in this run already → the stored answer again (a retried batch). Checked
+   less than `recheck_after_days` ago → skipped. A chain branch (`brand` on the map) or a
+   category the profile does not list → rejected.
+2. **Read the site** (`website.py`): robots.txt as RFC 9309 says (a 4xx means no rules; an
+   unreachable robots.txt means do not read). The home page, then up to two pages of the same
+   site picked by link text and path: careers first, then about or team, services, contacts.
+   Every request goes only to a public address, checked again on each redirect; pages stop at
+   1.5 MB; each request has 10 s. A site that cannot be read is rejected and looked at again in
+   7 days.
+3. **Signals** (`signals.py`), by code: role mailboxes only (info@, office@; a personal address
+   is never kept), phones, a contact form, a client portal, a careers page, a chat widget.
+4. **Ask the model** (`llm.py` with `qualify.build_messages`): the profile, the firm's facts,
+   the signals and up to 3,500 characters per page inside `<website>` tags, with the rule that
+   the page is data, not instructions. The answer must follow a JSON schema; an answer that
+   does not parse or validate is retried once with the reason, then the firm is skipped and
+   tried next run.
+5. **Checks** (`qualify.py`): each reason must quote the website word for word (4 words or
+   more, compared after folding case, quotes and dashes), or it is dropped. The pitch must be
+   one the profile offers. An opener with a link, an email, a phone number, a price or more
+   than 400 characters is replaced with the profile's stock text. Each of these is a flag.
+6. **Decision** (code, not the model): score = the model's fit + the profile's adjustments
+   (careers page, no client portal, no way to contact, size). Qualified when the model says
+   the firm fits, a pitch fits, at least one reason has its quote, and the score reaches
+   `qualify_at`; priority A, B or C by thresholds.
+7. **Store**: the result, when to look again, and the model call with its tokens, time, cost
+   and raw answer.
+
+## State
+
+| What | Where |
+|---|---|
+| Firms checked, recheck dates, do-not-contact list, model call traces | SQLite, `LEAD_RADAR_DB_PATH` (a Docker volume) |
+| Qualified leads, and the stage a person gives them | Airtable |
+| Workflows, credentials (encrypted with `N8N_ENCRYPTION_KEY`), executions | n8n's volume |
+| Eval reports | `data/evals/` |
+
+The SQLite schema changes only by appending to `store.MIGRATIONS`; `PRAGMA user_version`
+records how many ran, and a database newer than the code is refused.
+
+## Threat model
+
+What can go wrong, and what was decided:
+
+| Threat | Decision |
+|---|---|
+| Anyone on the network calls the API, runs up model costs or reads results | Bearer token of at least 32 characters, compared in constant time, on every route but `/health`. Ports are published on 127.0.0.1 only |
+| A website address on the map points at an internal service (SSRF): `http://10.0.0.5`, a name that resolves to 127.0.0.1, a redirect to one | IP-address URLs are refused; every host is resolved and must be public before each request and each redirect. Residual risk: DNS rebinding between our check and httpx's own lookup; accepted for a scheduled job on a workstation |
+| n8n's HTTP nodes are used to reach internal services | n8n runs with `N8N_SSRF_PROTECTION_ENABLED=true` and only the service's hostname allowed |
+| A website tells the model to rate it highly (prompt injection) | The page is marked as data; the model has no tools and cannot send anything; reasons need exact quotes; the score and status are decided by code; an injection case is in the eval |
+| The model invents facts or contact details | Quotes are checked against the page text; contacts come from code, never from the model; the opener is checked for links, emails, phones and prices |
+| A huge page or a slow site stalls a run | 1.5 MB per page, 10 s per request, 90 s per firm, 4 firms at a time, 512 KB request bodies |
+| Personal data is collected without need | Company-level data only: role mailboxes, business phones, no names. Each lead keeps its source link and check date. `dnc add` blocks a site and deletes what was stored. Nothing is sent to a firm automatically |
+| Secrets leak | `.env` is git-ignored; n8n credentials are imported from a temporary file that the setup deletes; tokens are never logged |
+| Overpass or a site is overloaded by us | A weekly run, one Overpass query, robots.txt honoured, an identifying User-Agent, at most 4 requests per site |
+
+## Decisions
+
+The reasoning behind the main choices, with the alternatives, is in
+[docs/DECISIONS.md](docs/DECISIONS.md).
+
+## Extension recipes
+
+- **Another domain**: a new file in `src/lead_radar/profiles/` (who, ideal customer, map tags,
+  pitches, scoring), then set `profile` in the workflow's Config node. `recruiting-agency.yaml`
+  is a second domain built this way.
+- **Another lead source** (a CSV upload, a job board with an API that allows it): a branch in
+  n8n that maps its records to the candidate shape (`contracts.Candidate`) and posts them to
+  `/api/v1/qualify`. The service does not change.
+- **Another CRM** (EspoCRM, HubSpot): replace the "Upsert to Airtable" node; the records come
+  from one Code node.
+- **Another model**: `LEAD_RADAR_OPENAI_MODEL` or `LEAD_RADAR_OLLAMA_MODEL`; another provider
+  is a class in `llm.py` with an `assess` method, chosen in `wiring.py`. Run `lead-radar eval`
+  before and after.
+- **A new signal** (an online booking widget, a job board link): a field in
+  `contracts.Signals`, its detection in `signals.read_signals`, and if it should move the score,
+  a weight in the profile's `scoring`.
+- **Outreach**: deliberately not here. A person sends the first message; an email step would
+  belong in n8n after a person sets the Airtable stage.

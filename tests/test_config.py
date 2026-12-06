@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+import os
+import stat
+from pathlib import Path
+
+import pytest
+import yaml
+
+from lead_radar.config import (
+    PROFILES_DIR,
+    ConfigError,
+    load_profile,
+    load_profiles,
+    load_settings,
+    make_env,
+    read_environment,
+    unknown_setting_names,
+)
+
+
+def write_profile(tmp_path: Path, **changes: object) -> Path:
+    data = yaml.safe_load((PROFILES_DIR / "automation-agency.yaml").read_text(encoding="utf-8"))
+    data.update(changes)
+    path = tmp_path / f"{data['name']}.yaml"
+    path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+    return path
+
+
+def test_the_shipped_profiles_load() -> None:
+    assert set(load_profiles(PROFILES_DIR)) == {"automation-agency", "recruiting-agency"}
+
+
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"unknown_key": 1}, "unknown_key"),
+        (
+            {
+                "scoring": {
+                    "qualify_at": 90,
+                    "priority_b_at": 70,
+                    "priority_a_at": 80,
+                    "hiring_bonus": 0,
+                    "no_client_portal_bonus": 0,
+                    "no_contact_penalty": 0,
+                    "size": {"solo": 0, "small": 0, "medium": 0, "large": 0, "unknown": 0},
+                }
+            },
+            "qualify_at <= priority_b_at",
+        ),
+        ({"opener_fallback": {"uk": "Привіт {firm}"}}, "needs an 'en' text"),
+        ({"opener_fallback": {"en": "Hello {firm}"}}, "only the {name} placeholder"),
+        (
+            {
+                "osm": [
+                    {"tag": "office=lawyer", "label": "a"},
+                    {"tag": "office=lawyer", "label": "b"},
+                ]
+            },
+            "osm tags must be unique",
+        ),
+        ({"osm": [{"tag": "office lawyer", "label": "a"}]}, "osm"),
+        ({"pitches": [{"id": "none", "label": "x", "description": "y"}]}, "must not be 'none'"),
+    ],
+)
+def test_a_bad_profile_names_its_problem(
+    tmp_path: Path, changes: dict[str, object], problem: str
+) -> None:
+    with pytest.raises(ConfigError, match=problem):
+        load_profile(write_profile(tmp_path, **changes))
+
+
+def test_a_profile_file_must_match_its_name(tmp_path: Path) -> None:
+    path = write_profile(tmp_path)
+    renamed = path.rename(tmp_path / "other.yaml")
+    with pytest.raises(ConfigError, match="must match the file name"):
+        load_profile(renamed)
+
+
+def test_an_empty_profile_folder_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="no profiles"):
+        load_profiles(tmp_path)
+
+
+def test_misspelt_settings_are_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert unknown_setting_names(
+        ["LEAD_RADAR_MODEL", "LEAD_RADAR_MODLE", "PATH", "lead_radar_db_path"]
+    ) == ["LEAD_RADAR_MODLE"]
+    # OPENAI_API_KEY is the name for the key; a LEAD_RADAR_ form would be silently ignored
+    assert unknown_setting_names(["LEAD_RADAR_OPENAI_API_KEY"]) == ["LEAD_RADAR_OPENAI_API_KEY"]
+    env_file = tmp_path / ".env"
+    env_file.write_text("LEAD_RADAR_CONCURENCY=2\n", encoding="utf-8")
+    with pytest.raises(ConfigError, match="LEAD_RADAR_CONCURENCY"):
+        load_settings({}, env_file)
+
+
+def test_invalid_values_are_errors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("LEAD_RADAR_CONCURRENCY", "0")
+    with pytest.raises(ConfigError, match="concurrency"):
+        load_settings(dict(os.environ), tmp_path / "missing.env")
+
+
+def test_make_env_fills_only_empty_generated_secrets(tmp_path: Path) -> None:
+    example = tmp_path / ".env.example"
+    example.write_text(
+        "LEAD_RADAR_API_TOKEN=\nN8N_ENCRYPTION_KEY=\nOPENAI_API_KEY=\n", encoding="utf-8"
+    )
+    target = tmp_path / ".env"
+    assert make_env(target, example) == ["LEAD_RADAR_API_TOKEN", "N8N_ENCRYPTION_KEY"]
+    first = target.read_text(encoding="utf-8")
+    assert "OPENAI_API_KEY=\n" in first
+    assert len(first.splitlines()[0]) > len("LEAD_RADAR_API_TOKEN=") + 30
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert make_env(target, example) == []
+    assert target.read_text(encoding="utf-8") == first
+
+
+def test_the_process_environment_wins_over_the_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("AIRTABLE_TABLE=FromFile\nAIRTABLE_BASE_ID=appFromFile\n", encoding="utf-8")
+    monkeypatch.setenv("AIRTABLE_TABLE", "FromProcess")
+    values = read_environment(env_file)
+    assert (values["AIRTABLE_TABLE"], values["AIRTABLE_BASE_ID"]) == ("FromProcess", "appFromFile")

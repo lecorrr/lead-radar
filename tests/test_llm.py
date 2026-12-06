@@ -1,0 +1,222 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+import httpx
+import pytest
+from openai import AsyncOpenAI
+
+from lead_radar.contracts import Dossier, ModelError, PageText, Profile, Signals
+from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel, openai_cost_usd
+from lead_radar.qualify import PROMPT_VERSION, ground_pains, parse_answer
+from tests.conftest import make_candidate
+
+ANSWER = {
+    "firm_type": "accounting firm",
+    "fits_profile": True,
+    "fit_score": 82,
+    "size": "medium",
+    "pains": [{"pain": "manual entry", "evidence": "бухгалтери вносять їх у BAS вручну"}],
+    "pitch": "document-intake",
+    "opener": "Добрий день!",
+    "language": "uk",
+}
+
+
+def dossier(
+    text: str = "Клієнти надсилають документи, а бухгалтери вносять їх у BAS вручну.",
+) -> Dossier:
+    signals = Signals(
+        pages_read=1, language="uk", title=None, generic_emails=(), phones=(),
+        has_contact_form=True, has_client_portal=False, has_careers_page=False,
+        has_chat_widget=False, has_english_version=False,
+    )  # fmt: skip
+    return Dossier(
+        candidate=make_candidate(),
+        category_label="accounting firm",
+        site_url="https://auditplus.com.ua/",
+        texts=(PageText("https://auditplus.com.ua/", text),),
+        signals=signals,
+    )
+
+
+def response_json(
+    text: str, *, status: str = "completed", content_type: str = "output_text"
+) -> dict[str, Any]:
+    content: dict[str, Any] = {"type": content_type, "annotations": []}
+    content["text" if content_type == "output_text" else "refusal"] = text
+    return {
+        "id": "resp_1",
+        "object": "response",
+        "created_at": 1_764_900_000,
+        "status": status,
+        "model": "gpt-6-luna",
+        "incomplete_details": {"reason": "max_output_tokens"} if status == "incomplete" else None,
+        "output": [
+            {
+                "type": "message",
+                "id": "msg_1",
+                "status": "completed",
+                "role": "assistant",
+                "content": [content],
+            }
+        ],
+        "usage": {
+            "input_tokens": 1000,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens": 200,
+            "output_tokens_details": {"reasoning_tokens": 40},
+            "total_tokens": 1200,
+        },
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+    }
+
+
+def openai_model(
+    handler: Callable[[httpx.Request], httpx.Response], effort: str | None = "low"
+) -> OpenAIModel:
+    client = AsyncOpenAI(
+        api_key="test-key",
+        base_url="https://openai.test/v1",
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        max_retries=0,
+    )
+    return OpenAIModel(client, "gpt-6-luna", reasoning_effort=effort, max_output_tokens=2000)  # type: ignore[arg-type]
+
+
+async def test_openai_asks_for_the_strict_schema_and_reports_tokens_and_cost(
+    profile: Profile,
+) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=response_json(json.dumps(ANSWER, ensure_ascii=False)))
+
+    reply = await openai_model(handle).assess(dossier(), profile)
+    body = sent[0]
+    assert body["text"]["format"]["type"] == "json_schema"
+    assert body["text"]["format"]["strict"] is True
+    assert body["store"] is False
+    assert body["reasoning"] == {"effort": "low"}
+    assert "<website>" in body["input"]
+    assert parse_answer(reply.text).fit_score == 82
+    assert (reply.input_tokens, reply.output_tokens) == (1000, 200)
+    assert reply.cost_usd == pytest.approx(0.0002)
+    assert reply.prompt_version == PROMPT_VERSION
+    assert reply.model == "openai:gpt-6-luna"
+
+
+async def test_openai_without_reasoning_effort_sends_none(profile: Profile) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=response_json(json.dumps(ANSWER)))
+
+    await openai_model(handle, effort=None).assess(dossier(), profile)
+    assert "reasoning" not in sent[0]
+
+
+@pytest.mark.parametrize(
+    ("response", "problem"),
+    [
+        (httpx.Response(500, json={"error": {"message": "boom"}}), "InternalServerError"),
+        (httpx.Response(401, json={"error": {"message": "bad key"}}), "AuthenticationError"),
+        (httpx.Response(200, json=response_json("{}", status="incomplete")), "stopped early"),
+        (httpx.Response(200, json=response_json("no", content_type="refusal")), "empty"),
+    ],
+)
+async def test_openai_failures_are_model_errors(
+    profile: Profile, response: httpx.Response, problem: str
+) -> None:
+    model = openai_model(lambda request: response)
+    with pytest.raises(ModelError, match=problem):
+        await model.assess(dossier(), profile)
+
+
+def test_cost_is_known_only_for_listed_models() -> None:
+    assert openai_cost_usd("gpt-5.4-mini", 1_000_000, 0) == pytest.approx(0.75)
+    assert openai_cost_usd("gpt-unknown", 10, 10) is None
+
+
+async def test_ollama_holds_the_answer_to_the_schema(profile: Profile) -> None:
+    sent: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        body = {
+            "message": {"content": json.dumps(ANSWER)},
+            "prompt_eval_count": 900,
+            "eval_count": 150,
+            "total_duration": 2_500_000_000,
+        }
+        return httpx.Response(200, json=body)
+
+    async with httpx.AsyncClient(
+        base_url="http://ollama.test", transport=httpx.MockTransport(handle)
+    ) as http:
+        reply = await OllamaModel(http, "gemma4:12b", num_ctx=12288).assess(dossier(), profile)
+    assert sent[0]["format"]["properties"]["pitch"]["enum"][-1] == "none"
+    assert sent[0]["think"] is False
+    assert sent[0]["options"] == {"temperature": 0, "num_ctx": 12288}
+    assert (reply.input_tokens, reply.output_tokens, reply.duration_ms, reply.cost_usd) == (
+        900,
+        150,
+        2500,
+        0.0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("response", "problem"),
+    [
+        (httpx.Response(500, text="model not loaded"), "HTTP 500"),
+        (httpx.Response(200, text="not json"), "not JSON"),
+        (httpx.Response(200, json={"message": {"content": "  "}}), "empty"),
+    ],
+)
+async def test_ollama_failures_are_model_errors(
+    profile: Profile, response: httpx.Response, problem: str
+) -> None:
+    async with httpx.AsyncClient(
+        base_url="http://ollama.test", transport=httpx.MockTransport(lambda r: response)
+    ) as http:
+        with pytest.raises(ModelError, match=problem):
+            await OllamaModel(http, "gemma4:12b", num_ctx=4096).assess(dossier(), profile)
+
+
+async def test_ollama_check_names_a_missing_model() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"models": [{"name": "llama3:latest"}]})
+
+    async with httpx.AsyncClient(
+        base_url="http://ollama.test", transport=httpx.MockTransport(handle)
+    ) as http:
+        with pytest.raises(ModelError, match="ollama pull gemma4:12b"):
+            await OllamaModel(http, "gemma4:12b", num_ctx=4096).check()
+
+
+async def test_baseline_answers_in_the_schema_with_quotes_from_the_site(profile: Profile) -> None:
+    text = (
+        "Щомісяця ми обробляємо тисячі первинних документів.\n"
+        "Клієнти надсилають рахунки на пошту.\nКонтакти"
+    )
+    reply = await BaselineModel().assess(dossier(text), profile)
+    answer = parse_answer(reply.text)
+    kept, dropped = ground_pains(answer.pains, dossier(text).texts)
+    assert answer.pitch == "document-intake"
+    assert answer.fits_profile is True
+    assert len(kept) == 2
+    assert dropped == 0
+    assert answer.fit_score == 69
+
+
+async def test_baseline_rejects_what_the_profile_excludes(profile: Profile) -> None:
+    text = "Розробка програмного забезпечення та впровадження документообігу для бізнесу."
+    answer = parse_answer((await BaselineModel().assess(dossier(text), profile)).text)
+    assert answer.fits_profile is False

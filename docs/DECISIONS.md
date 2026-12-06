@@ -1,0 +1,133 @@
+# Decisions
+
+The brief was one sentence: build an automation that finds clients in a domain of your choice,
+with no manual work. These are the choices that turned it into this project, with what was
+considered and why it lost.
+
+## 1. The domain: an AI automation agency, looking for document-heavy firms
+
+**Chosen:** leads for an agency that automates back-office work, among professional-services
+firms (accounting, audit, tax, legal, insurance, logistics and customs, real estate).
+
+**Why:** these firms run on documents and client requests, which is exactly the work such an
+agency replaces, and their own websites say so: "send us your primary documents by email",
+"we prepare 120 VAT returns a month", "we are hiring a declarant". A good lead needs a reason
+that can be shown, and here the reason is on the firm's own site. They are also big enough to
+pay for a project, unlike a one-person practice, which the profile rejects.
+
+**Considered:** recruiting (companies hiring now) and marketing (local businesses with a weak
+online presence). Both fit the same engine, so the domain became a profile file instead of
+code: `recruiting-agency.yaml` is the second domain, with a careers page as a required signal.
+
+## 2. Where the firms come from: OpenStreetMap
+
+**Chosen:** the Overpass API over OpenStreetMap, filtered by the profile's `office=*` tags and
+by having a website.
+
+**Why:** it is open data that may be used commercially with attribution, it carries websites,
+phones and addresses, and it costs nothing within fair use.
+
+**Rejected, after reading their terms:**
+
+| Source | Why not |
+|---|---|
+| LinkedIn | its user agreement forbids scraping |
+| Google Maps scraping | Google's terms forbid it |
+| Google Places API | allowed, but its terms limit storing the data, and a lead list is stored data |
+| Adzuna jobs API | its terms make any contact with an advertiser a breach |
+| Jooble jobs API | the key is meant for showing jobs on your own site, with a small quota |
+| work.ua, robota.ua | work.ua has no API; robota.ua's site endpoints answer without a key, but no published terms allow reusing them |
+
+**Trade-off:** OpenStreetMap misses firms, and Ukrainian cities are mapped unevenly. Each run
+reports how many firms it found, and a new source is a new n8n branch that maps its records to
+the same candidate shape; the service does not change.
+
+## 3. n8n does the plumbing, Python does the judging
+
+**Chosen:** n8n schedules the run, queries the map, writes Airtable and sends Telegram. A
+FastAPI service reads websites, calls the model and decides.
+
+**Why:** the parts that talk to other systems are where n8n is strongest and easiest to see
+and change: a new source or a different CRM is a node. The judgement (the prompt, the checks
+on the answer, the scoring, the do-not-contact list, the traces) needs tests and an eval, which
+is far easier in Python. The two meet in one small, typed API.
+
+**Considered:** everything in n8n (the checks would live in Code nodes, hard to test and
+version); everything in Python (loses n8n's visual runs, retries and integrations).
+
+## 4. One model call per firm, not an agent
+
+**Chosen:** a fixed pipeline with one model call per firm and a strict JSON schema.
+
+**Why:** the steps are known in advance (read, extract, judge), so an agent would add cost,
+time and ways to fail without adding judgement. Rules handle what rules can (contacts, careers
+page, chain, category); the model handles what they cannot (does this firm fit, why, what to
+offer, how to open). The rules alone are kept as a baseline the model has to beat in the eval.
+
+## 5. The model proposes, code decides
+
+- A reason stays only if its quote is on the site, compared after folding case, quotes and
+  dashes. This turns "the model says" into "the site says".
+- The pitch must be one the profile offers; the schema already restricts it.
+- An opener with a link, an email, a phone number, a price or more than 400 characters is
+  replaced with the profile's stock text, and the lead says so.
+- The score is the model's fit plus the profile's adjustments (careers page, client portal, a
+  way to contact, size), and the status comes from rules.
+- Website text is marked as data, text hidden by the markup is removed, and an injection case
+  is in the eval. An answer that fails the schema is retried once with the reason.
+
+**OpenAI by default** (`gpt-6-luna`: cheap, and a provider many agencies already use), **Ollama**
+for a free run where nothing leaves the machine, and the **rules baseline** for the eval.
+
+## 6. Airtable as the CRM
+
+**Chosen:** Airtable, written by n8n with an upsert on the site's domain.
+
+**Why:** it is where an agency's sales team can sort, filter and share leads without a
+developer, a read-only view can be shared with anyone, and the free plan is enough (1,000
+records and 1,000 API calls a month; ten records per call). The workflow never writes *Stage*,
+so a firm found again keeps the stage a person gave it.
+
+**Considered:** EspoCRM, which an earlier project of mine runs; swapping is one node.
+
+## 7. Small synchronous batches instead of a queue
+
+**Chosen:** n8n sends 8 firms per request; the service works them concurrently (4 at a time,
+90 s each at most) and answers with the results.
+
+**Why:** a weekly run of 40 firms takes a few minutes, and the request stays well inside n8n's
+timeout. A queue and a worker would add a database table, a loop and a second process for no
+gain at this size. Retries are safe: a batch retried within the same run gets its stored answers
+back instead of a second check.
+
+**When to change:** past a few hundred firms per run, or with a much slower model, move the work
+to a queue with a worker, as inbox-triage does, or let the service call n8n back through a
+*Wait* node's resume URL.
+
+## 8. Personal data: as little as works
+
+Company-level data only. A personal email on a site or on the map is dropped; only role
+mailboxes (info@, office@) are kept, with business phones. No names of people are stored.
+Each lead carries its source and the date it was checked, a do-not-contact list blocks a site
+and deletes what was stored about it, and nothing is sent automatically: a person sends the
+first message, under the agency's legal basis.
+
+## 9. Running it
+
+- **n8n 2.50.7**, the version the workflows were run on end to end. n8n 3.x is the current
+  stable line but ships only as a Docker image; moving is one variable (`N8N_VERSION`) after a
+  look at the Migration Report.
+- **SSRF protection** is on in n8n, with only the service's hostname allowed among private
+  addresses. The service checks every website address itself, before each request and redirect.
+- **Task runners**: n8n runs Code nodes in its internal runner. n8n now recommends the external
+  runner (the `n8nio/runners` image beside n8n); it is a compose change for a production setup.
+- **Ports** are published on 127.0.0.1 only; the service runs as a non-root user on a read-only
+  file system.
+
+## 10. Left out on purpose
+
+- **Sending messages.** The agency's reputation is at stake in a first message, so a person
+  reads the reason and sends it. An email step would belong in n8n, after a person sets a stage.
+- **Paid enrichment** (finding decision makers' names and emails): it is personal data with its
+  own legal questions, and the role mailbox is enough for a first contact.
+- **A web interface.** Airtable is the interface.

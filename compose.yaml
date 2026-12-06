@@ -1,0 +1,81 @@
+# The lead-radar service and n8n. Ports are published on 127.0.0.1 only.
+# First run `lead-radar make-env` (or `make env`): compose reads .env.
+name: lead-radar
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3"}
+
+services:
+  lead-radar:
+    build: .
+    image: lead-radar:0.1.1
+    environment:
+      LEAD_RADAR_API_TOKEN: ${LEAD_RADAR_API_TOKEN:?run lead-radar make-env}
+      LEAD_RADAR_MODEL: ${LEAD_RADAR_MODEL:-openai}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LEAD_RADAR_OPENAI_MODEL: ${LEAD_RADAR_OPENAI_MODEL:-gpt-6-luna}
+      LEAD_RADAR_OLLAMA_URL: ${LEAD_RADAR_OLLAMA_URL:-http://host.docker.internal:11434}
+      LEAD_RADAR_OLLAMA_MODEL: ${LEAD_RADAR_OLLAMA_MODEL:-gemma4:12b}
+      LEAD_RADAR_DB_PATH: /data/lead-radar.sqlite3
+    # Ollama on this machine, when LEAD_RADAR_MODEL=ollama (see README, "A local model")
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes:
+      - lead-radar-data:/data
+    ports:
+      - "127.0.0.1:8000:8000"
+    user: "10001:10001"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    restart: unless-stopped
+    logging: *logging
+
+  n8n:
+    image: n8nio/n8n:${N8N_VERSION:-2.50.7}
+    environment:
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?run lead-radar make-env}
+      # n8n's default, '::', fails where IPv6 is off; Docker's port mapping reaches either
+      N8N_LISTEN_ADDRESS: 0.0.0.0
+      GENERIC_TIMEZONE: Europe/Kyiv
+      TZ: Europe/Kyiv
+      # plain http on this machine only
+      N8N_SECURE_COOKIE: "false"
+      N8N_EDITOR_BASE_URL: http://localhost:5678
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "336"
+      # HTTP nodes may not reach private addresses, except the service by name
+      N8N_SSRF_PROTECTION_ENABLED: "true"
+      N8N_SSRF_ALLOWED_HOSTNAMES: lead-radar
+    volumes:
+      - n8n-data:/home/node/.n8n
+    ports:
+      - "127.0.0.1:5678:5678"
+    depends_on:
+      lead-radar:
+        condition: service_healthy
+    healthcheck:
+      # readiness, because /healthz answers while the database migrations still run.
+      # Node is certain to be in the image; wget and curl may not be.
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5678/healthz/readiness').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  lead-radar-data:
+  n8n-data:

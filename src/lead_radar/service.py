@@ -1,0 +1,397 @@
+"""Qualifies a batch of candidate firms: one LeadResult per candidate, in the order given.
+
+Per firm: skip what was checked recently, is on the do-not-contact list or has no website; read
+the website; let code find the signals; ask the model; keep what survives the checks; decide;
+store. Firms run concurrently up to a limit, each within a deadline. A retried batch of the same
+run gets the stored results back instead of a second check.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import logging
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Protocol
+
+from lead_radar.contracts import (
+    Assessment,
+    Candidate,
+    Dossier,
+    LeadResult,
+    ModelError,
+    ModelReply,
+    PageText,
+    Profile,
+    QualifyRequest,
+    QualifyResponse,
+    RunCounts,
+    Signals,
+    Site,
+    SiteError,
+    Status,
+)
+from lead_radar.qualify import (
+    AnswerError,
+    WebsiteError,
+    check_opener,
+    contact_email,
+    contact_phone,
+    decide,
+    ground_pains,
+    is_reachable,
+    missing_required_signal,
+    parse_answer,
+    parse_website,
+    score_firm,
+)
+from lead_radar.signals import page_text, parse_page, read_signals, site_key
+from lead_radar.store import CallOutcome, ModelCall, StoredFirm
+
+log = logging.getLogger(__name__)
+
+
+class Website(Protocol):
+    async def read(self, url: str) -> Site: ...
+
+
+class Model(Protocol):
+    @property
+    def name(self) -> str: ...
+
+    async def assess(
+        self, dossier: Dossier, profile: Profile, problem: str | None = None
+    ) -> ModelReply: ...
+
+
+class Store(Protocol):
+    def find(self, profile: str, key: str) -> StoredFirm | None: ...
+
+    def save(
+        self, result: LeadResult, *, profile: str, run_id: str, recheck_after: datetime
+    ) -> None: ...
+
+    def is_suppressed(self, *keys: str) -> bool: ...
+
+    def record_call(self, call: ModelCall) -> None: ...
+
+
+class UnknownProfileError(LookupError):
+    pass
+
+
+class _UnansweredError(Exception):
+    """The model gave no usable answer; the firm is tried again on the next run."""
+
+
+_SITE_REASONS = {
+    "robots": "the site's robots.txt asks robots not to read it",
+    "blocked": "the website was not read: {error}",
+    "not_html": "the home page is not a web page ({error})",
+    "unreachable": "website unreachable: {error}",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class _Firm:
+    """One candidate being worked on, with what every result about it repeats."""
+
+    run_id: str
+    profile: Profile
+    candidate: Candidate
+    key: str
+    now: datetime
+
+    def result(self, status: Status, reason: str, **fields: object) -> LeadResult:
+        candidate = self.candidate
+        return LeadResult.model_validate(
+            {
+                "key": self.key,
+                "source_id": candidate.source_id,
+                "name": candidate.name,
+                "category": candidate.category,
+                "category_label": self.profile.category_label(candidate.category),
+                "status": status,
+                "reason": reason,
+                "city": candidate.city,
+                "source_url": candidate.source_url,
+                "website": candidate.website,
+                "checked_at": self.now,
+                **fields,
+            }
+        )
+
+
+class Qualifier:
+    def __init__(
+        self,
+        *,
+        profiles: Mapping[str, Profile],
+        website: Website,
+        model: Model,
+        store: Store,
+        clock: Callable[[], datetime],
+        concurrency: int = 4,
+        firm_timeout_s: float = 90.0,
+    ) -> None:
+        if concurrency < 1:
+            raise ValueError("concurrency must be at least 1")
+        self._profiles = dict(profiles)
+        self._website = website
+        self._model = model
+        self._store = store
+        self._clock = clock
+        self._semaphore = asyncio.Semaphore(concurrency)
+        self._firm_timeout_s = firm_timeout_s
+
+    @property
+    def model_name(self) -> str:
+        return self._model.name
+
+    def profile(self, name: str) -> Profile:
+        try:
+            return self._profiles[name]
+        except KeyError:
+            raise UnknownProfileError(f"no profile named {name!r}") from None
+
+    async def qualify(self, request: QualifyRequest) -> QualifyResponse:
+        profile = self.profile(request.profile)
+        started = time.perf_counter()
+        firms = [self._firm(request.run_id, profile, candidate) for candidate in request.candidates]
+        first_of_key: dict[str, _Firm] = {}
+        async with asyncio.TaskGroup() as group:
+            tasks: list[asyncio.Task[LeadResult]] = []
+            for firm in firms:
+                earlier = first_of_key.setdefault(firm.key, firm)
+                if earlier is firm:
+                    tasks.append(group.create_task(self._limited(firm)))
+                else:
+                    tasks.append(group.create_task(_same_site(firm, earlier)))
+        results = [task.result() for task in tasks]
+        counts = _count(results)
+        log.info(
+            "qualified run_id=%s profile=%s firms=%d qualified=%d rejected=%d skipped=%d "
+            "seconds=%.1f",
+            request.run_id, profile.name, len(results), counts.qualified, counts.rejected,
+            counts.skipped, time.perf_counter() - started,
+        )  # fmt: skip
+        return QualifyResponse(
+            run_id=request.run_id, profile=profile.name, counts=counts, results=results
+        )
+
+    def _firm(self, run_id: str, profile: Profile, candidate: Candidate) -> _Firm:
+        key = f"{candidate.source}:{candidate.source_id}"
+        if candidate.website:
+            with contextlib.suppress(WebsiteError):  # _check_one says why; the key stays
+                key = site_key(parse_website(candidate.website))
+        return _Firm(run_id, profile, candidate, key, self._clock())
+
+    async def _limited(self, firm: _Firm) -> LeadResult:
+        async with self._semaphore:
+            result = await self._check_one(firm)
+        log.info(
+            "firm key=%s status=%s score=%s reason=%s",
+            result.key, result.status, result.score, result.reason,
+        )  # fmt: skip
+        return result
+
+    async def _check_one(self, firm: _Firm) -> LeadResult:
+        candidate = firm.candidate
+        if not candidate.website:
+            return firm.result("skipped", "no website on the map")
+        try:
+            url = parse_website(candidate.website)
+        except WebsiteError as error:
+            return firm.result("rejected", f"the website address is not usable: {error}")
+        early = self._early_answer(firm)
+        if early is not None:
+            return early
+        try:
+            async with asyncio.timeout(self._firm_timeout_s):
+                return await self._read_and_assess(firm, url)
+        except TimeoutError:
+            reason = f"took longer than {self._firm_timeout_s:.0f} s; it will be tried next run"
+            return firm.result("skipped", reason)
+
+    def _early_answer(self, firm: _Firm) -> LeadResult | None:
+        """A result that needs neither the website nor the model, or None to go on."""
+        if self._store.is_suppressed(firm.key):
+            return firm.result("skipped", "on the do-not-contact list")
+        from_store = self._stored_answer(firm)
+        if from_store is not None:
+            return from_store
+        if firm.candidate.brand and firm.profile.exclude_chains:
+            return firm.result("rejected", f"part of a chain ({firm.candidate.brand})")
+        if firm.profile.category_label(firm.candidate.category) is None:
+            return firm.result("rejected", f"{firm.candidate.category} is not in the profile")
+        return None
+
+    def _stored_answer(self, firm: _Firm) -> LeadResult | None:
+        stored = self._store.find(firm.profile.name, firm.key)
+        if stored is None:
+            return None
+        if stored.run_id == firm.run_id:
+            if stored.source_id == firm.candidate.source_id:
+                return stored.result  # a retried batch: the same answer, not a second check
+            return firm.result("skipped", "same website as a firm already checked in this run")
+        if stored.recheck_after > firm.now:
+            reason = (
+                f"checked on {stored.checked_at:%Y-%m-%d}; "
+                f"next check after {stored.recheck_after:%Y-%m-%d}"
+            )
+            return firm.result("skipped", reason)
+        return None
+
+    async def _read_and_assess(self, firm: _Firm, url: str) -> LeadResult:
+        profile = firm.profile
+        try:
+            site = await self._website.read(url)
+        except SiteError as error:
+            reason = _SITE_REASONS[error.kind].format(error=error)
+            result = firm.result("rejected", reason)
+            self._save(firm, result, days=profile.recheck_unreachable_after_days)
+            return result
+        if site.key != firm.key and self._store.is_suppressed(site.key):
+            return firm.result("skipped", f"on the do-not-contact list (as {site.key})")
+        views = [parse_page(page) for page in site.pages]
+        texts = tuple(page_text(view) for view in views)
+        signals = read_signals(views)
+        reachable = is_reachable(firm.candidate, signals)
+        missing = missing_required_signal(profile, signals, reachable=reachable)
+        if missing is not None:
+            result = firm.result("rejected", missing, website=site.url, signals=signals)
+            self._save(firm, result, days=profile.recheck_after_days)
+            return result
+        dossier = Dossier(
+            candidate=firm.candidate,
+            category_label=profile.category_label(firm.candidate.category) or "firm",
+            site_url=site.url,
+            texts=texts,
+            signals=signals,
+        )
+        try:
+            assessment, reply = await self._assess(firm, dossier)
+        except _UnansweredError as error:
+            return firm.result("skipped", str(error), website=site.url, signals=signals)
+        result = self._judge(
+            firm, site, texts=texts, signals=signals, assessment=assessment, reply=reply,
+            reachable=reachable,
+        )  # fmt: skip
+        self._save(firm, result, days=profile.recheck_after_days)
+        return result
+
+    async def _assess(self, firm: _Firm, dossier: Dossier) -> tuple[Assessment, ModelReply]:
+        """Ask the model; an invalid answer is retried once with the reason, then given up."""
+        problem: str | None = None
+        for attempt in (1, 2):
+            try:
+                reply = await self._model.assess(dossier, firm.profile, problem)
+            except ModelError as error:
+                self._record(firm, attempt, "error", None, str(error))
+                raise _UnansweredError(f"the model did not answer: {error}") from error
+            try:
+                assessment = parse_answer(reply.text)
+            except AnswerError as error:
+                self._record(firm, attempt, "invalid", reply, reply.text)
+                problem = str(error)
+                continue
+            self._record(firm, attempt, "ok", reply, reply.text)
+            return assessment, reply
+        raise _UnansweredError(f"the model's answer was invalid twice: {problem}")
+
+    def _judge(
+        self,
+        firm: _Firm,
+        site: Site,
+        *,
+        texts: Sequence[PageText],
+        signals: Signals,
+        assessment: Assessment,
+        reply: ModelReply,
+        reachable: bool,
+    ) -> LeadResult:
+        profile = firm.profile
+        flags: list[str] = []
+        pains, dropped = ground_pains(assessment.pains, texts)
+        if dropped:
+            flags.append(f"{dropped} reason(s) dropped: the quote is not on the website")
+        pitch = profile.find_pitch(assessment.pitch)
+        opener, opener_flag = check_opener(
+            assessment.opener,
+            name=firm.candidate.name,
+            language=assessment.language,
+            profile=profile,
+        )
+        if opener_flag is not None:
+            flags.append(opener_flag)
+        score = score_firm(assessment, signals, reachable=reachable, profile=profile)
+        decision = decide(assessment, pains=pains, pitch=pitch, score=score, profile=profile)
+        return firm.result(
+            decision.status,
+            decision.reason,
+            score=decision.score,
+            priority=decision.priority,
+            firm_type=assessment.firm_type,
+            size=assessment.size,
+            pains=pains,
+            pitch=pitch.id if pitch is not None else None,
+            pitch_label=pitch.label if pitch is not None else None,
+            opener=opener,
+            language=assessment.language,
+            website=site.url,
+            email=contact_email(firm.candidate, signals),
+            phone=contact_phone(firm.candidate, signals),
+            signals=signals,
+            flags=flags,
+            model=reply.model,
+            prompt_version=reply.prompt_version,
+        )
+
+    def _save(self, firm: _Firm, result: LeadResult, *, days: int) -> None:
+        self._store.save(
+            result,
+            profile=firm.profile.name,
+            run_id=firm.run_id,
+            recheck_after=firm.now + timedelta(days=days),
+        )
+
+    def _record(
+        self,
+        firm: _Firm,
+        attempt: int,
+        outcome: CallOutcome,
+        reply: ModelReply | None,
+        answer: str,
+    ) -> None:
+        self._store.record_call(
+            ModelCall(
+                run_id=firm.run_id,
+                key=firm.key,
+                model=reply.model if reply is not None else self._model.name,
+                prompt_version=reply.prompt_version if reply is not None else "",
+                attempt=attempt,
+                outcome=outcome,
+                input_tokens=reply.input_tokens if reply is not None else 0,
+                output_tokens=reply.output_tokens if reply is not None else 0,
+                duration_ms=reply.duration_ms if reply is not None else 0,
+                cost_usd=reply.cost_usd if reply is not None else None,
+                answer=answer,
+                created_at=self._clock(),
+            )
+        )
+
+
+async def _same_site(firm: _Firm, earlier: _Firm) -> LeadResult:
+    return firm.result("skipped", f"same website as {earlier.candidate.name} in this batch")
+
+
+def _count(results: Sequence[LeadResult]) -> RunCounts:
+    statuses = [result.status for result in results]
+    return RunCounts(
+        qualified=statuses.count("qualified"),
+        rejected=statuses.count("rejected"),
+        skipped=statuses.count("skipped"),
+    )

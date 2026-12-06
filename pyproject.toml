@@ -1,0 +1,97 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lead-radar"
+version = "0.1.1"
+description = "Finds professional-services firms worth contacting for an AI automation agency: open map data in, qualified leads with quoted reasons out, run by n8n."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+dependencies = [
+    "fastapi>=0.160,<1",
+    "uvicorn>=0.40,<1",
+    "httpx>=0.28,<1",
+    "pydantic>=2.13,<3",
+    "pydantic-settings>=2.16,<3",
+    "pyyaml>=6,<7",
+    "beautifulsoup4>=4.13,<5",
+    "openai>=2,<3",
+]
+
+[project.scripts]
+lead-radar = "lead_radar.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=9",
+    "pytest-asyncio>=1.4",
+    "coverage[toml]>=7.10",
+    "hypothesis>=6.140",
+    "ruff>=0.16",
+    "mypy>=2.3",
+    "types-PyYAML>=6",
+    "httpx2>=2.18.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+lead_radar = ["profiles/*.yaml", "py.typed"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "C90", "PL", "PT", "RET", "BLE", "S", "ASYNC", "DTZ", "PTH", "T20", "PERF"]
+# Magic numbers and local imports are judged case by case; RUF001-003 because texts are Ukrainian.
+ignore = ["PLR2004", "PLC0415", "RUF001", "RUF002", "RUF003"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+# constructors and the service's judge step take their collaborators by keyword
+max-args = 8
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "PLR0913"]
+"**/cli.py" = ["T20"]
+
+[tool.mypy]
+strict = true
+plugins = ["pydantic.mypy"]
+mypy_path = "src"
+
+[[tool.mypy.overrides]]
+module = ["bs4.*"]
+follow_untyped_imports = true
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.pytest.ini_options]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra"]
+pythonpath = ["src"]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    "error",
+    # FastAPI 0.165 imports a deprecated OpenTelemetry module; remove once FastAPI moves off it
+    "ignore:The opentelemetry._logs module is deprecated:DeprecationWarning",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["src"]
+
+[tool.coverage.report]
+fail_under = 93
+show_missing = true
+skip_covered = true

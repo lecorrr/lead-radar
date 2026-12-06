@@ -1,0 +1,238 @@
+# lead-radar
+
+Finds firms worth contacting for an AI automation agency, without anyone searching by hand.
+Every week n8n asks OpenStreetMap for professional-services firms in a city (accounting, legal,
+insurance, logistics, real estate and more), a small Python service reads each firm's own
+website and has a model judge it against the agency's ideal customer, and the qualified firms
+land in Airtable with a score, a reason backed by a quote from their site, the service to
+offer them, and a first message for a person to send. A summary goes to Telegram.
+
+The domain is a profile, a YAML file: the same engine finds leads for a recruiting agency with
+`recruiting-agency.yaml`.
+
+## What it does
+
+- **Finds firms from open data.** OpenStreetMap through the Overpass API, filtered to the
+  profile's categories, with a website. Each weekly run takes the next 40 firms, so a whole city
+  is covered over a few weeks.
+- **Reads each firm's own website**, politely: robots.txt first, the home page and at most two
+  more pages (careers first, then about, services, contacts), public addresses only, 10 s and
+  1.5 MB per page.
+- **Lets code find the facts**: role mailboxes such as info@ (a personal address is never kept),
+  phones, a contact form, a client portal, a careers page, a chat widget.
+- **Asks a model one question per firm**, held to a JSON schema: does it fit, how well (0 to
+  100), why (with quotes), which service to offer, and an opener in the site's language.
+- **Keeps only what checks out.** A reason survives only if its quote is on the site. The pitch
+  must be one the profile offers. An opener with a link, an email, a phone number or a price is
+  replaced. The score and the decision are made by code, from the model's fit and the facts.
+- **Writes leads to Airtable** with an upsert on the site's domain, so a firm found again is
+  updated, never duplicated, and the stage a person gave it stays.
+- **Never contacts anyone.** A person reads the reason and sends the first message.
+- **Comes with an eval**: 17 firms with saved websites and the outcome a person expects,
+  including a prompt injection, a competitor, a one-person practice and a site that must not be
+  read.
+
+## How a run goes
+
+```
+n8n, every Monday 07:40 (or "Run now")
+  Config ─► lead-radar: which map tags? ─► Overpass API: firms with a website in the area
+  ─► 8 firms per call ─► lead-radar /api/v1/qualify
+                           skip (seen, do-not-contact, no site) ─► read the site ─► signals
+                           ─► model (OpenAI, Ollama or rules) ─► checks ─► score ─► decision
+  ─► qualified ─► Airtable upsert, 10 per call ─► Telegram summary
+  any failure ─► error workflow ─► Telegram alert
+```
+
+[ARCHITECTURE.md](ARCHITECTURE.md) has the modules, the data flow, the threat model and how to
+extend it; [docs/DECISIONS.md](docs/DECISIONS.md) has the choices behind it.
+
+## Try it without accounts
+
+Python 3.12 or newer and [uv](https://docs.astral.sh/uv/). This runs the real service on the
+saved websites in `evals/sites/`, with rules instead of a model:
+
+```
+uv sync --locked
+uv run lead-radar eval --model baseline --set all
+```
+
+and one firm, in full:
+
+```
+echo '[{"source":"manual","source_id":"1","name":"Аудит Плюс","category":"office=accountant","website":"auditplus.com.ua"}]' > /tmp/firms.json
+LEAD_RADAR_WEB_FIXTURES=$PWD/evals/sites LEAD_RADAR_DB_PATH=/tmp/demo.sqlite3 \
+  uv run lead-radar qualify --input /tmp/firms.json --model baseline --json
+```
+
+## The whole thing
+
+Docker with Compose, an Airtable account (the free plan is enough), and an OpenAI API key or a
+local Ollama.
+
+1. **Secrets.** `make env` creates `.env` and fills the API token and n8n's encryption key. Add
+   `OPENAI_API_KEY`, `AIRTABLE_TOKEN` and `AIRTABLE_BASE_ID` (see the comments in `.env`), and
+   `TELEGRAM_BOT_TOKEN` with `TELEGRAM_CHAT_ID` if you want the summaries.
+2. **Airtable.** Create an empty base, then `make airtable`: it creates the `Leads` table with
+   its fields, or adds the fields an existing one lacks.
+3. **Start.** `make up` builds the service and starts it with n8n (both on 127.0.0.1).
+4. **Load n8n.** Open http://localhost:5678 once to create n8n's owner account, then
+   `make n8n-setup`: it imports the three workflows and their credentials, publishes them
+   and restarts n8n, which applies them.
+5. **Run.** In n8n open *Lead radar* and press *Execute workflow*, or wait for Monday.
+
+`docker compose exec lead-radar lead-radar doctor` checks the token, the profiles, the database
+and the model.
+
+### In Airtable
+
+| Field | |
+|---|---|
+| Lead key | the site's domain; the upsert matches on it |
+| Company, Website, Email, Phone, City, Category | role mailboxes and business phones only |
+| Priority, Score | A from 80, B from 70, C from 60 |
+| Pitch, Why, Opener | the service to offer, the reasons with their quotes and page links, a first message |
+| Source, Checked | the OpenStreetMap object and the date of the check |
+| Stage | yours: New, Contacted, Meeting, Not interested. The workflow never writes it |
+
+A grid view filtered on an empty Stage, sorted by Score, is the week's work. Airtable's *Share
+view* gives a read-only link.
+
+### Area and domain
+
+The *Config* node of the *Lead radar* workflow:
+
+| Field | Default | |
+|---|---|---|
+| `profile` | `automation-agency` | a file in `src/lead_radar/profiles/` |
+| `area_relation_id` | `421866` (Kyiv) | the OpenStreetMap relation of a city: search it on openstreetmap.org; the address shows `relation/<id>`. Lviv is 2032280 |
+| `area_label` | `Київ` | for the summary, and the city of firms that have none on the map |
+| `max_firms`, `batch_size` | 40, 8 | firms per run, firms per call to the service |
+| `airtable_base_id`, `airtable_table` | from `.env` | |
+| `lead_radar_url`, `overpass_url`, `airtable_url` | the real ones | change only to test against stand-ins |
+
+Edit them in n8n, or set them when loading the workflows (this replaces edits made in n8n):
+
+```
+scripts/n8n-setup.sh --set area_relation_id=2032280 --set area_label=Львів
+```
+
+The chat id for Telegram is in the *Lead radar · notify* workflow's Config node.
+
+## Models
+
+| `LEAD_RADAR_MODEL` | | |
+|---|---|---|
+| `openai` (default) | `gpt-6-luna` through the Responses API, strict JSON schema, nothing stored at OpenAI | an estimate of 5,000 tokens in and 700 out per firm: under $1 per 1,000 firms at the prices in `llm.py`. The eval prints the measured numbers |
+| `ollama` | a local model, default `gemma4:12b` (about 8 GB of VRAM) | free; nothing leaves the machine |
+| `baseline` | rules and no model: keyword hits pick the pitch, site sentences are the reasons | free; the score a model has to beat |
+
+### A local model
+
+The service in Docker reaches Ollama on the host at `host.docker.internal:11434`. Ollama listens
+only on 127.0.0.1 by default, so open it to the containers:
+
+```
+sudo systemctl edit ollama
+```
+
+and add
+
+```
+[Service]
+Environment="OLLAMA_HOST=0.0.0.0"
+```
+
+then `sudo systemctl restart ollama`. Ollama now answers on every network the machine joins, so
+keep a firewall in front of it; with ufw,
+`sudo ufw allow from 172.16.0.0/12 to any port 11434 proto tcp` lets Docker's usual networks in
+and other machines stay out. Finally set `LEAD_RADAR_MODEL=ollama` in `.env` and run
+`docker compose up -d lead-radar`.
+
+## The eval
+
+`evals/cases.yaml`: 17 firms with saved websites in `evals/sites/` and the outcome a person
+would give: 7 leads, 9 rejections and 1 skip, over both profiles. They include a prompt
+injection hidden in a page, a firm that sells automation itself, a one-person practice, a site
+under construction, a chain branch, a robots.txt that forbids reading, a site that is down and
+an address that resolves to a private network. 11 are the dev set; 6 are the test set, for
+checking a change and never for tuning the prompt.
+
+```
+uv run lead-radar eval --model openai --set all --trials 3
+```
+
+prints passes with a 95% interval, results per set, tokens and cost, and every failure with its
+reason, and saves a report in `data/evals/`.
+
+| Model | Result |
+|---|---|
+| baseline rules | 17 of 17 (95% interval 82% to 100%), on 5 December 2026 |
+| `gpt-6-luna`, `gemma4:12b` | not measured yet: run the command above |
+
+These cases were written together with their sites for this project, and rules pass all of
+them: they show that the pipeline and its checks work, not how well a model judges real firms.
+After the first live run, label 20 or more of the real firms by hand and add them with
+`origin: real`; the report counts them apart.
+
+## Data and the rules it keeps
+
+- **OpenStreetMap** data is open under the ODbL: use is free with the attribution
+  "© OpenStreetMap contributors". Overpass is a shared service: one query per run and an
+  identifying User-Agent keep the use well inside its fair-use guidance.
+- **Websites** are read as robots.txt allows (RFC 9309), at most four requests per site.
+- **Sources that were not used**, and why, are in [docs/DECISIONS.md](docs/DECISIONS.md):
+  LinkedIn and Google Maps forbid scraping, and Adzuna's terms forbid contacting the employers
+  found through it.
+- **Personal data**: company-level data only. Role mailboxes, business phones, no names of
+  people. Each lead keeps its source and the date of the check.
+- **Do not contact**: `lead-radar dnc add <site>` blocks a site and deletes what was stored about
+  it (delete its Airtable row by hand). `dnc list` and `dnc remove` manage the list.
+- **Nothing is sent automatically.** Before a first message to a firm in the EU, the agency needs
+  its legal basis (usually a documented legitimate interest) and an opt-out in the message.
+
+## Limits
+
+- OpenStreetMap does not list every firm, and in Ukrainian cities offices are mapped unevenly.
+  The summary says how many firms were found; a thin area is a reason to add a source, not to
+  scrape one (see ARCHITECTURE.md, "Another lead source").
+- Text hidden by a page's stylesheet, rather than by its markup, reaches the model. The quote
+  check and the person reading the reasons are the guard against what it says.
+- Each call to the service works its firms within the request: up to 8 firms, about 90 s at
+  worst. For hundreds of firms per run, move the work to a queue and a worker (see
+  docs/DECISIONS.md).
+- The workflows were tested on n8n 2.50.7. n8n 3.x runs only as a Docker image: set
+  `N8N_VERSION` and check *Settings → Migration Report* before relying on it.
+
+## Layout
+
+```
+src/lead_radar/
+  contracts.py     shared types: candidate, signals, the model's answer, the result, the profile
+  signals.py       HTML to visible text and facts (pure)
+  qualify.py       the prompt, the checks on the answer, the score and the decision (pure)
+  website.py       reads a site: robots.txt, public addresses, limits; saved sites for tests
+  llm.py           OpenAI, Ollama and the rules baseline
+  store.py         SQLite: checks and recheck dates, do-not-contact, model call traces
+  service.py       one batch of firms, end to end
+  api.py, cli.py   the HTTP API for n8n, and the lead-radar command
+  wiring.py, config.py, evaluation.py, airtable.py, n8n.py
+  profiles/        automation-agency.yaml, recruiting-agency.yaml
+n8n/workflows/     Lead radar, Lead radar · notify, Lead radar · errors
+n8n/tests/         tests of the Code nodes and of the workflow files
+evals/             cases.yaml and the saved websites
+tests/             the Python tests
+```
+
+## Checks
+
+```
+make check
+```
+
+runs the formatter and linter (ruff), strict type checking (mypy), the Python tests with branch
+coverage (at least 93%), and the workflow tests (`node --test`): the JavaScript of each Code
+node run straight from the workflow files, plus checks that the files hang together.
+The workflow tests need Node.js (tested with 22 and 24).
+
+Map data © OpenStreetMap contributors, available under the Open Database License.

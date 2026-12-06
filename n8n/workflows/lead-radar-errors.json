@@ -1,0 +1,89 @@
+{
+  "id": "LeadRadarError01",
+  "name": "Lead radar · errors",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "e003b6f9-d319-58c2-a432-58b048bfac7a",
+      "name": "When a workflow fails",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// The failed run in a few lines: which workflow, which node, what error, where to look.\nconst data = $input.first().json;\nconst execution = data.execution || {};\nconst error = execution.error || (data.trigger && data.trigger.error) || {};\n\nfunction escape(text) {\n  return String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nconst node = execution.lastNodeExecuted || (error.node && error.node.name) || 'unknown';\nconst lines = [\n  '<b>Lead radar failed</b>',\n  `Workflow: ${escape((data.workflow && data.workflow.name) || 'unknown')}`,\n  `Node: ${escape(node)}`,\n  `Error: ${escape(String(error.message || 'no message').slice(0, 500))}`,\n];\nif (execution.url) {\n  lines.push(`Execution: ${escape(execution.url)}`);\n}\nreturn [{ json: { text: lines.join('\\n') } }];\n"
+      },
+      "id": "0b281707-6e54-516e-a785-384df03ed2bc",
+      "name": "Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LeadRadarNotify1",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "d30a4603-5d70-50d8-a649-408d7c362467",
+      "name": "Send alert",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        640,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "When a workflow fails": {
+      "main": [
+        [
+          {
+            "node": "Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert": {
+      "main": [
+        [
+          {
+            "node": "Send alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {}
+}

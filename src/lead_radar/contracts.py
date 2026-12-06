@@ -1,0 +1,300 @@
+"""The shared vocabulary: what n8n sends, what a website gives, what the model answers, what
+goes back, and what a profile says.
+
+Conventions fixed here: times are timezone-aware UTC; scores are integers 0..100; a firm's key
+is its website host without "www."; an OSM category is a "key=value" tag such as
+"office=accountant". Pydantic models cross a boundary (HTTP, the model, YAML); frozen
+dataclasses are values inside the service.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+Status = Literal["qualified", "rejected", "skipped"]
+Priority = Literal["A", "B", "C"]
+Size = Literal["solo", "small", "medium", "large", "unknown"]
+SIZES: tuple[Size, ...] = ("solo", "small", "medium", "large", "unknown")
+RequiredSignal = Literal["hiring", "contact"]
+SiteErrorKind = Literal["unreachable", "robots", "blocked", "not_html"]
+
+OSM_TAG_PATTERN = r"^[a-z_:]+=[a-z0-9_:;-]+$"
+ID_PATTERN = r"^[a-z0-9-]{1,40}$"
+
+
+class SiteError(Exception):
+    """A website could not be read, and why: it is down, robots.txt says no, its address is not
+    public, or it is not a web page."""
+
+    def __init__(self, kind: SiteErrorKind, message: str) -> None:
+        super().__init__(message)
+        self.kind: SiteErrorKind = kind
+
+
+class ModelError(Exception):
+    """The model could not be asked or did not answer."""
+
+
+class _Input(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+
+# --- from n8n -----------------------------------------------------------------------------
+
+
+class Candidate(_Input):
+    """One firm as a source describes it. n8n maps every source to this shape."""
+
+    source: Literal["osm", "manual"]
+    source_id: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=200)
+    category: str = Field(max_length=60, pattern=OSM_TAG_PATTERN)
+    website: str | None = Field(default=None, max_length=500)
+    phone: str | None = Field(default=None, max_length=60)
+    email: str | None = Field(default=None, max_length=200)
+    address: str | None = Field(default=None, max_length=300)
+    city: str | None = Field(default=None, max_length=100)
+    brand: str | None = Field(default=None, max_length=200)
+    source_url: str | None = Field(default=None, max_length=300)
+
+    @field_validator(
+        "website", "phone", "email", "address", "city", "brand", "source_url", mode="before"
+    )
+    @classmethod
+    def _blank_is_missing(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+
+class QualifyRequest(_Input):
+    profile: str = Field(pattern=ID_PATTERN)
+    # n8n's execution id: a retried batch of the same run gets its stored answers back.
+    run_id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")
+    candidates: list[Candidate] = Field(max_length=25)
+
+
+# --- read from a website ------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Page:
+    url: str
+    html: str
+
+
+@dataclass(frozen=True, slots=True)
+class Site:
+    url: str  # the home page after redirects
+    key: str
+    pages: tuple[Page, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class PageText:
+    """Visible text of one page, as the model sees it and as quotes are checked against."""
+
+    url: str
+    text: str
+
+
+class Signals(BaseModel):
+    """What code (not the model) found on the website."""
+
+    model_config = ConfigDict(frozen=True)
+
+    pages_read: int
+    language: str | None
+    title: str | None
+    generic_emails: tuple[str, ...]
+    phones: tuple[str, ...]
+    has_contact_form: bool
+    has_client_portal: bool
+    has_careers_page: bool
+    has_chat_widget: bool
+    has_english_version: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Dossier:
+    """Everything the model is shown about one firm."""
+
+    candidate: Candidate
+    category_label: str
+    site_url: str
+    texts: tuple[PageText, ...]
+    signals: Signals
+
+
+# --- the model's answer ---------------------------------------------------------------------
+
+
+class ModelPain(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    pain: str = Field(min_length=1, max_length=300)
+    evidence: str = Field(min_length=1, max_length=500)
+
+
+class Assessment(BaseModel):
+    """The JSON object the model must return. qualify.build_answer_schema mirrors it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    firm_type: str = Field(min_length=1, max_length=120)
+    fits_profile: bool
+    fit_score: int = Field(ge=0, le=100)
+    size: Size
+    pains: list[ModelPain] = Field(max_length=3)
+    pitch: str = Field(max_length=60)
+    opener: str = Field(max_length=1200)
+    language: str = Field(pattern=r"^[a-z]{2}$")
+
+
+@dataclass(frozen=True, slots=True)
+class ModelReply:
+    text: str
+    model: str
+    prompt_version: str
+    input_tokens: int
+    output_tokens: int
+    duration_ms: int
+    cost_usd: float | None  # None when the price of the model is not known
+
+
+# --- what goes back -----------------------------------------------------------------------
+
+
+class Pain(BaseModel):
+    """A reason the model gave, kept only because its quote was found on the website."""
+
+    model_config = ConfigDict(frozen=True)
+
+    text: str
+    evidence: str
+    page_url: str
+
+
+class LeadResult(BaseModel):
+    key: str
+    source_id: str
+    name: str
+    category: str
+    category_label: str | None = None
+    status: Status
+    reason: str
+    score: int | None = None
+    priority: Priority | None = None
+    firm_type: str | None = None
+    size: Size | None = None
+    pains: list[Pain] = Field(default_factory=list)
+    pitch: str | None = None
+    pitch_label: str | None = None
+    opener: str | None = None
+    language: str | None = None
+    website: str | None = None
+    email: str | None = None
+    phone: str | None = None
+    city: str | None = None
+    source_url: str | None = None
+    signals: Signals | None = None
+    flags: list[str] = Field(default_factory=list)
+    model: str | None = None
+    prompt_version: str | None = None
+    checked_at: datetime
+
+
+class RunCounts(BaseModel):
+    qualified: int
+    rejected: int
+    skipped: int
+
+
+class QualifyResponse(BaseModel):
+    run_id: str
+    profile: str
+    counts: RunCounts
+    results: list[LeadResult]
+
+
+# --- profiles (profiles/*.yaml) -------------------------------------------------------------
+
+
+class OsmTag(_Input):
+    tag: str = Field(pattern=OSM_TAG_PATTERN)
+    label: str = Field(min_length=1, max_length=80)
+
+
+class Pitch(_Input):
+    id: str = Field(pattern=ID_PATTERN)
+    label: str = Field(min_length=1, max_length=80)
+    description: str = Field(min_length=1, max_length=400)
+    # used only by the rules baseline, which has no model to read the site
+    keywords: tuple[str, ...] = ()
+
+
+class Scoring(_Input):
+    qualify_at: int = Field(ge=0, le=100)
+    priority_b_at: int = Field(ge=0, le=100)
+    priority_a_at: int = Field(ge=0, le=100)
+    hiring_bonus: int = Field(ge=-50, le=50)
+    no_client_portal_bonus: int = Field(ge=-50, le=50)
+    no_contact_penalty: int = Field(ge=0, le=100)
+    size: dict[Size, int]
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if not self.qualify_at <= self.priority_b_at <= self.priority_a_at:
+            raise ValueError("need qualify_at <= priority_b_at <= priority_a_at")
+        missing = [size for size in SIZES if size not in self.size]
+        if missing:
+            raise ValueError(f"size needs a value for every size; missing: {', '.join(missing)}")
+        return self
+
+
+class Profile(_Input):
+    """Who the agency is, who it looks for, and how a firm is judged."""
+
+    name: str = Field(pattern=ID_PATTERN)
+    label: str = Field(min_length=1, max_length=80)
+    agency: str = Field(min_length=1, max_length=1500)
+    ideal_customer: str = Field(min_length=1, max_length=1500)
+    osm: tuple[OsmTag, ...] = Field(min_length=1)
+    exclude_chains: bool = True
+    required_signals: tuple[RequiredSignal, ...] = ()
+    # words that mark a firm as a competitor or as out of scope for the rules baseline
+    exclude_keywords: tuple[str, ...] = ()
+    pitches: tuple[Pitch, ...] = Field(min_length=1)
+    scoring: Scoring
+    opener_fallback: dict[str, str]
+    recheck_after_days: int = Field(ge=1, le=365)
+    recheck_unreachable_after_days: int = Field(ge=1, le=90)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        tags = [osm.tag for osm in self.osm]
+        if len(set(tags)) != len(tags):
+            raise ValueError("osm tags must be unique")
+        ids = [pitch.id for pitch in self.pitches]
+        if len(set(ids)) != len(ids) or "none" in ids:
+            raise ValueError("pitch ids must be unique and must not be 'none'")
+        if "en" not in self.opener_fallback:
+            raise ValueError("opener_fallback needs an 'en' text")
+        for language, template in self.opener_fallback.items():
+            try:
+                template.format(name="Test")
+            except (KeyError, IndexError, ValueError) as error:
+                raise ValueError(
+                    f"opener_fallback.{language}: only the {{name}} placeholder is allowed"
+                ) from error
+        return self
+
+    def category_label(self, tag: str) -> str | None:
+        return next((osm.label for osm in self.osm if osm.tag == tag), None)
+
+    def find_pitch(self, pitch_id: str) -> Pitch | None:
+        return next((pitch for pitch in self.pitches if pitch.id == pitch_id), None)

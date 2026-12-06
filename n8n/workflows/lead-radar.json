@@ -1,0 +1,534 @@
+{
+  "id": "LeadRadarMain001",
+  "name": "Lead radar",
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "weeksInterval": 1,
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 7,
+              "triggerAtMinute": 40
+            }
+          ]
+        }
+      },
+      "id": "a56991f5-4673-51be-b713-bc50cb535abf",
+      "name": "Every Monday 07:40",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        200
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "9e646be5-80ff-50e5-b787-3887ea211bb7",
+      "name": "Run now",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8a027695-1f29-5ad9-9b96-9e0a700257be",
+              "name": "profile",
+              "value": "automation-agency",
+              "type": "string"
+            },
+            {
+              "id": "1d9fb893-b526-5d04-8438-f413f60e2500",
+              "name": "area_relation_id",
+              "value": 421866,
+              "type": "number"
+            },
+            {
+              "id": "c57cb169-08cf-5930-af23-f0540064c7b2",
+              "name": "area_label",
+              "value": "Київ",
+              "type": "string"
+            },
+            {
+              "id": "dfac3d9f-0cce-5c14-bca5-df8da3b515d9",
+              "name": "max_firms",
+              "value": 40,
+              "type": "number"
+            },
+            {
+              "id": "abc4fc91-c041-5daf-9e6a-bdc57c3f6ef2",
+              "name": "batch_size",
+              "value": 8,
+              "type": "number"
+            },
+            {
+              "id": "8c76e8d0-e17f-57e0-b248-c58ebd792372",
+              "name": "lead_radar_url",
+              "value": "http://lead-radar:8000",
+              "type": "string"
+            },
+            {
+              "id": "4ada3de1-3b69-5532-b9a9-7588fcf69b19",
+              "name": "overpass_url",
+              "value": "https://overpass-api.de/api/interpreter",
+              "type": "string"
+            },
+            {
+              "id": "8e622cd6-454c-5864-8158-87ba7a75e30e",
+              "name": "airtable_url",
+              "value": "https://api.airtable.com",
+              "type": "string"
+            },
+            {
+              "id": "3614fe8a-b694-50c5-bad7-28fb4aeb1107",
+              "name": "airtable_base_id",
+              "value": "",
+              "type": "string"
+            },
+            {
+              "id": "60081dd1-b490-5a83-bbaa-18ad03b663d3",
+              "name": "airtable_table",
+              "value": "Leads",
+              "type": "string"
+            },
+            {
+              "id": "519a3100-6b59-57b1-8b01-24d0c36f2276",
+              "name": "digest_top",
+              "value": 5,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "1e0fa6b4-bc31-5f76-9ded-6aba1ab01aa9",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.lead_radar_url }}/api/v1/profiles/{{ $json.profile }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "44c733e1-49ce-5ef9-8700-9f59ecf60567",
+      "name": "Get profile",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "LeadRadarApi0001",
+          "name": "Lead radar API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Builds the Overpass query from the profile's map tags and the area in Config.\nconst config = $('Config').first().json;\nconst profile = $input.first().json;\nconst TAG = /^[a-z_:]+=[a-z0-9_:;-]+$/;\n\nconst relationId = Number(config.area_relation_id);\nif (!Number.isInteger(relationId) || relationId <= 0) {\n  throw new Error(`Config.area_relation_id must be an OpenStreetMap relation id, got ${config.area_relation_id}`);\n}\nconst tags = (profile.osm || []).map((entry) => entry.tag);\nif (tags.length === 0 || !tags.every((tag) => TAG.test(tag))) {\n  throw new Error(`profile ${config.profile} has no usable map tags`);\n}\n// An Overpass area id is the relation id plus 3,600,000,000.\nconst area = 3600000000 + relationId;\nconst selectors = tags.flatMap((tag) => {\n  const [key, value] = tag.split('=');\n  return ['website', 'contact:website'].map((site) => `  nwr[\"${key}\"=\"${value}\"][\"${site}\"](area.city);`);\n});\nconst query = ['[out:json][timeout:90];', `area(id:${area})->.city;`, '(', ...selectors, ');', 'out center tags;'].join('\\n');\nreturn [{ json: { query, tags } }];\n"
+      },
+      "id": "3b46217e-e4d2-5bc0-9983-6dfc9a8f7ecb",
+      "name": "Overpass query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.overpass_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "User-Agent",
+              "value": "lead-radar/0.1 (+https://github.com/lecorrr/lead-radar)"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "data",
+              "value": "={{ $json.query }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 120000,
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "114f3859-eaff-5856-97c6-56290fda2bee",
+      "name": "Find firms (OpenStreetMap)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        300
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Map elements in the service's Candidate shape, in batches for POST /api/v1/qualify.\n// Each run takes the next max_firms firms, so a whole city is covered over the weeks.\nconst config = $('Config').first().json;\nconst { tags } = $('Overpass query').first().json;\nconst answer = $input.first().json;\nif (!Array.isArray(answer.elements)) {\n  throw new Error(`Overpass answered without an elements list: ${JSON.stringify(answer).slice(0, 200)}`);\n}\nconst LIMITS = { name: 200, website: 500, phone: 60, email: 200, address: 300, city: 100, brand: 200 };\nconst maxFirms = Number(config.max_firms);\nconst batchSize = Number(config.batch_size);\nif (!Number.isInteger(maxFirms) || maxFirms < 1) {\n  throw new Error(`Config.max_firms must be a whole number above 0, got ${config.max_firms}`);\n}\nif (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 25) {\n  throw new Error(`Config.batch_size must be 1 to 25, got ${config.batch_size}`);\n}\n\n// OSM allows several values separated by \";\"; the first is the main one.\nfunction first(value) {\n  return typeof value === 'string' ? value.split(';')[0].trim() : '';\n}\nfunction cut(value, field) {\n  const text = first(value);\n  return text ? text.slice(0, LIMITS[field]) : null;\n}\nfunction categoryOf(osm) {\n  return tags.find((tag) => {\n    const [key, value] = tag.split('=');\n    return osm[key] === value;\n  }) || null;\n}\n\nconst seen = new Set();\nconst firms = [];\nfor (const element of answer.elements) {\n  const osm = element.tags || {};\n  const id = `${element.type}/${element.id}`;\n  const name = cut(osm.name || osm['name:uk'] || osm['name:en'], 'name');\n  const website = cut(osm.website || osm['contact:website'], 'website');\n  const category = categoryOf(osm);\n  if (seen.has(id) || !name || !website || !category) continue;\n  seen.add(id);\n  const street = [first(osm['addr:street']), first(osm['addr:housenumber'])].filter(Boolean).join(', ');\n  firms.push({\n    source: 'osm',\n    source_id: id,\n    name,\n    category,\n    website,\n    phone: cut(osm.phone || osm['contact:phone'], 'phone'),\n    email: cut(osm.email || osm['contact:email'], 'email'),\n    address: street ? street.slice(0, LIMITS.address) : null,\n    city: cut(osm['addr:city'] || config.area_label, 'city'),\n    brand: cut(osm.brand, 'brand'),\n    source_url: `https://www.openstreetmap.org/${id}`,\n  });\n}\nfirms.sort((a, b) => a.source_id.localeCompare(b.source_id));\n\n// Saved only when a scheduled run succeeds, so a failed run retries the same firms.\nconst state = $getWorkflowStaticData('global');\nconst start = Number.isInteger(state.cursor) && state.cursor < firms.length ? state.cursor : 0;\nconst chosen = [...firms.slice(start), ...firms.slice(0, start)].slice(0, maxFirms);\nstate.cursor = firms.length > 0 ? (start + chosen.length) % firms.length : 0;\n\nconst runId = `n8n-${$execution.id}`;\nconst batches = [];\nfor (let index = 0; index < chosen.length; index += batchSize) {\n  batches.push({ json: { profile: config.profile, run_id: runId, candidates: chosen.slice(index, index + batchSize) } });\n}\n// With no firm found, one empty batch still flows on, so the digest reports it.\nreturn batches.length > 0 ? batches : [{ json: { profile: config.profile, run_id: runId, candidates: [] } }];\n"
+      },
+      "id": "a2967413-1f61-5239-9750-08bc17babbc9",
+      "name": "Firms to batches",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.lead_radar_url }}/api/v1/qualify",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 300000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 0
+            }
+          }
+        }
+      },
+      "id": "b050a64a-d211-5386-91c2-9e15ff789fb2",
+      "name": "Qualify (lead-radar)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "LeadRadarApi0001",
+          "name": "Lead radar API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Qualified leads as Airtable records, ten per item (Airtable's batch limit).\n// Stage is never written: it belongs to the people who work the leads.\nconst config = $('Config').first().json;\nconst results = $input.all().flatMap((item) => item.json.results || []);\nconst leads = results.filter((result) => result.status === 'qualified');\nif (leads.length > 0 && !/^app[A-Za-z0-9]{14}$/.test(config.airtable_base_id || '')) {\n  throw new Error('Set airtable_base_id in the Config node: app followed by 14 characters');\n}\n\nfunction why(lead) {\n  return lead.pains.map((pain) => `• ${pain.text}\\n  «${pain.evidence}» (${pain.page_url})`).join('\\n');\n}\n\nfunction record(lead) {\n  const fields = {\n    'Lead key': lead.key,\n    'Company': lead.name,\n    'Priority': lead.priority,\n    'Score': lead.score,\n    'Pitch': lead.pitch_label,\n    'Why': why(lead),\n    'Opener': lead.opener,\n    'Website': lead.website,\n    'Email': lead.email,\n    'Phone': lead.phone,\n    'City': lead.city,\n    'Category': lead.category_label,\n    'Source': lead.source_url,\n    'Checked': String(lead.checked_at).slice(0, 10),\n  };\n  // Empty values are left out rather than written as blanks.\n  const kept = Object.entries(fields).filter(([, value]) => value !== null && value !== undefined && value !== '');\n  return { fields: Object.fromEntries(kept) };\n}\n\nconst records = leads.map(record);\nconst chunks = [];\nfor (let start = 0; start < records.length; start += 10) {\n  chunks.push({ json: { records: records.slice(start, start + 10) } });\n}\nreturn chunks.length > 0 ? chunks : [{ json: { records: [] } }];\n"
+      },
+      "id": "40425ac0-96f3-5075-b5d9-b2fd95dd335a",
+      "name": "Leads to Airtable records",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "22f3e7be-b3b5-525d-aac5-738f76768cf7",
+              "leftValue": "={{ $json.records.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1f7ee657-0856-5436-9cc3-2e3061c09266",
+      "name": "Any new leads?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $('Config').first().json.airtable_url }}/v0/{{ $('Config').first().json.airtable_base_id }}/{{ encodeURIComponent($('Config').first().json.airtable_table) }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ performUpsert: { fieldsToMergeOn: ['Lead key'] }, typecast: true, records: $json.records }) }}",
+        "options": {
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 250
+            }
+          }
+        }
+      },
+      "id": "ce2fd526-df11-5018-84c6-7d17c41ed138",
+      "name": "Upsert to Airtable",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        200
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "LeadRadarAirt001",
+          "name": "Airtable (lead radar)"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// One message for the run: what was checked, what qualified, the best leads, what to retry.\nconst config = $('Config').first().json;\nconst results = $('Qualify (lead-radar)').all().flatMap((item) => item.json.results || []);\nconst leads = results.filter((result) => result.status === 'qualified').sort((a, b) => b.score - a.score);\nconst count = (status) => results.filter((result) => result.status === status).length;\nconst answers = $input.all().map((item) => item.json).filter((json) => Array.isArray(json.createdRecords));\nconst created = answers.reduce((sum, json) => sum + json.createdRecords.length, 0);\nconst updated = answers.reduce((sum, json) => sum + (json.updatedRecords || []).length, 0);\n\nfunction escape(text) {\n  return String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nconst byPriority = ['A', 'B', 'C'].map((p) => `${p} ${leads.filter((lead) => lead.priority === p).length}`).join(' · ');\nconst lines = [`<b>Lead radar</b> · ${escape(config.area_label)} · ${escape(config.profile)}`];\nif (results.length === 0) {\n  lines.push('No firms with a website were found for this area and these categories.');\n} else {\n  lines.push(`Checked ${results.length} firms: ${leads.length} qualified (${byPriority}), ${count('rejected')} rejected, ${count('skipped')} skipped.`);\n}\nif (leads.length > 0) {\n  lines.push(`Airtable: ${created} new, ${updated} updated.`);\n  lines.push('', '<b>Best leads</b>');\n  leads.slice(0, Number(config.digest_top) || 5).forEach((lead, index) => {\n    lines.push(`${index + 1}. ${escape(lead.name)} (${lead.priority}, ${lead.score}): ${escape(lead.pitch_label)}, ${escape(lead.website)}`);\n  });\n}\nconst retried = results.filter((result) => result.status === 'skipped' && /model|took longer/.test(result.reason));\nif (retried.length > 0) {\n  lines.push('', `${retried.length} firm(s) could not be assessed and will be tried next run.`);\n}\nreturn [{ json: { text: lines.join('\\n') } }];\n"
+      },
+      "id": "8eb8d280-06ea-5a21-ae91-f696026cd4bb",
+      "name": "Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LeadRadarNotify1",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "7911fccb-c400-54e1-8682-536cad2997ec",
+      "name": "Send digest",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2640,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Every Monday 07:40": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run now": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Get profile",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get profile": {
+      "main": [
+        [
+          {
+            "node": "Overpass query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Overpass query": {
+      "main": [
+        [
+          {
+            "node": "Find firms (OpenStreetMap)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find firms (OpenStreetMap)": {
+      "main": [
+        [
+          {
+            "node": "Firms to batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Firms to batches": {
+      "main": [
+        [
+          {
+            "node": "Qualify (lead-radar)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qualify (lead-radar)": {
+      "main": [
+        [
+          {
+            "node": "Leads to Airtable records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leads to Airtable records": {
+      "main": [
+        [
+          {
+            "node": "Any new leads?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Any new leads?": {
+      "main": [
+        [
+          {
+            "node": "Upsert to Airtable",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert to Airtable": {
+      "main": [
+        [
+          {
+            "node": "Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Digest": {
+      "main": [
+        [
+          {
+            "node": "Send digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "errorWorkflow": "LeadRadarError01",
+    "timezone": "Europe/Kyiv",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "pinData": {}
+}

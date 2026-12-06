@@ -1,0 +1,79 @@
+# Who the agency is, who it looks for and how a firm is judged. The service loads every file in
+# this folder at start; the file name must match `name`. Changing the profile changes the domain.
+name: automation-agency
+label: AI automation agency
+agency: >-
+  An AI automation agency. We take repetitive back-office work off a team: reading incoming
+  documents into the firm's systems, onboarding new clients, sorting client requests and
+  preparing routine reports. We build it with AI models, n8n and integrations with the tools the
+  firm already uses, and a person stays in charge of every decision.
+ideal_customer: >-
+  A professional-services firm (accounting, audit, tax, legal, insurance, logistics, customs or
+  real estate) of roughly 5 to 200 people whose own website shows that its work runs on documents
+  and client requests: invoices, contracts, declarations, reports, applications. Not a one-person
+  practice, not a branch of a national chain, and not a company that itself sells software,
+  automation or AI.
+# What n8n searches OpenStreetMap for (a website is required), with a label for people.
+osm:
+  - {tag: office=accountant, label: accounting or audit firm}
+  - {tag: office=tax_advisor, label: tax advisor}
+  - {tag: office=lawyer, label: law firm}
+  - {tag: office=insurance, label: insurance broker}
+  - {tag: office=logistics, label: logistics or customs broker}
+  - {tag: office=estate_agent, label: real estate agency}
+  - {tag: office=financial, label: financial services firm}
+  - {tag: office=consulting, label: consulting firm}
+exclude_chains: true
+required_signals: []
+# Only the rules baseline reads these; a model judges from the ideal customer above.
+exclude_keywords:
+  - розробка програмного забезпечення
+  - автоматизація бізнес-процесів
+  - software development
+  - robotic process automation
+  - ai agents
+pitches:
+  - id: document-intake
+    label: Document intake
+    description: >-
+      AI reads incoming invoices, bills, contracts, waybills and statements, enters them into the
+      firm's system and leaves the doubtful ones for a person.
+    keywords: [первинн, документ, рахун, накладн, інвойс, invoice, documents, receipts, waybill, cmr]
+  - id: client-onboarding
+    label: Client onboarding
+    description: >-
+      Collecting and checking a new client's documents and data, and drafting the contract from
+      the firm's templates.
+    keywords: [нових клієнтів, новий клієнт, анкет, пакет документів, onboarding, new clients, kyc]
+  - id: request-triage
+    label: Request triage
+    description: >-
+      AI sorts client emails and requests, drafts the answers and routes each request to the
+      right person.
+    keywords: [заявк, звернен, запит, консультац, request, inquiries, write to us, напишіть нам]
+  - id: reporting
+    label: Routine reports
+    description: >-
+      Monthly reports, declarations and filings prepared from the firm's data for a person to
+      check and send.
+    keywords: [звітн, звіт, декларац, report, filing, tax return]
+scoring:
+  qualify_at: 60
+  priority_b_at: 70
+  priority_a_at: 80
+  hiring_bonus: 10
+  no_client_portal_bonus: 5
+  no_contact_penalty: 25
+  size: {solo: -25, small: 0, medium: 5, large: -10, unknown: 0}
+# Used when the model's opener breaks a rule (a link, a price, too long). {name} is the firm.
+opener_fallback:
+  uk: >-
+    Добрий день! Ми допомагаємо командам на кшталт {name} передати рутинну роботу з документами
+    та запитами клієнтів штучному інтелекту, щоб люди більше часу приділяли клієнтам. Чи доречно
+    буде коротко поговорити про ваші процеси?
+  en: >-
+    Hello! We help teams like {name} hand routine work with documents and client requests over
+    to AI, so people can spend more time with clients. Would a short call about your processes be
+    useful?
+recheck_after_days: 90
+recheck_unreachable_after_days: 7

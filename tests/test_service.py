@@ -1,0 +1,357 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import timedelta
+
+import pytest
+
+from lead_radar.contracts import (
+    Dossier,
+    ModelError,
+    ModelReply,
+    Profile,
+    QualifyRequest,
+)
+from lead_radar.llm import BaselineModel
+from lead_radar.service import UnknownProfileError
+from lead_radar.store import SqliteStore
+from lead_radar.website import SiteReader
+from tests.conftest import Clock, make_candidate, make_qualifier
+
+GOOD_ANSWER = {
+    "firm_type": "accounting firm",
+    "fits_profile": True,
+    "fit_score": 75,
+    "size": "medium",
+    "pains": [
+        {
+            "pain": "documents typed in by hand",
+            "evidence": "наші бухгалтери вносять їх у BAS вручну",
+        }
+    ],
+    "pitch": "document-intake",
+    "opener": "Добрий день! Бачимо, що ваші бухгалтери вносять документи вручну.",
+    "language": "uk",
+}
+
+
+class ScriptedModel:
+    """Answers with the texts given, in order; counts its calls."""
+
+    def __init__(self, *answers: str | Exception, delay_s: float = 0.0) -> None:
+        self._answers = list(answers)
+        self.calls: list[str | None] = []
+        self._delay_s = delay_s
+
+    @property
+    def name(self) -> str:
+        return "scripted"
+
+    async def assess(
+        self, dossier: Dossier, profile: Profile, problem: str | None = None
+    ) -> ModelReply:
+        del dossier, profile
+        self.calls.append(problem)
+        if self._delay_s:
+            await asyncio.sleep(self._delay_s)
+        answer = self._answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return ModelReply(answer, "scripted", "test-v1", 100, 20, 5, 0.0)
+
+
+def request(
+    *candidates: object, run_id: str = "run-1", profile: str = "automation-agency"
+) -> QualifyRequest:
+    return QualifyRequest.model_validate(
+        {"profile": profile, "run_id": run_id, "candidates": [c.model_dump() for c in candidates]}  # type: ignore[attr-defined]
+    )
+
+
+def answer(**overrides: object) -> str:
+    return json.dumps({**GOOD_ANSWER, **overrides}, ensure_ascii=False)
+
+
+async def test_results_come_back_in_order_with_counts(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    qualifier = make_qualifier(profiles, reader, store)
+    response = await qualifier.qualify(
+        request(
+            make_candidate(source_id="node/1", website="auditplus.com.ua"),
+            make_candidate(source_id="node/2", website=None, name="Без сайту"),
+            make_candidate(
+                source_id="node/3", website="smartflow.com.ua", category="office=consulting"
+            ),
+        )
+    )
+    assert [r.status for r in response.results] == ["qualified", "skipped", "rejected"]
+    assert (response.counts.qualified, response.counts.skipped, response.counts.rejected) == (
+        1,
+        1,
+        1,
+    )
+    lead = response.results[0]
+    assert lead.email == "info@auditplus.com.ua"
+    assert lead.phone == "+380441234567"
+    assert lead.website == "https://auditplus.com.ua/"
+
+
+async def test_a_good_answer_becomes_a_lead_with_checked_parts(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel(answer())
+    qualifier = make_qualifier(profiles, reader, store, model=model)
+    lead = (await qualifier.qualify(request(make_candidate()))).results[0]
+    # 75 fit + 5 medium + 10 careers page + 5 no client portal
+    assert (lead.status, lead.score, lead.priority, lead.pitch) == (
+        "qualified",
+        95,
+        "A",
+        "document-intake",
+    )
+    assert lead.pains[0].page_url == "https://auditplus.com.ua/"
+    assert lead.flags == []
+    assert lead.model == "scripted"
+    assert lead.prompt_version == "test-v1"
+
+
+async def test_quotes_not_on_the_site_and_bad_openers_are_flagged(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    invented = {"pain": "invented", "evidence": "ми обробляємо мільйон документів на день"}
+    model = ScriptedModel(
+        answer(pains=[*GOOD_ANSWER["pains"], invented], opener="Дивіться https://x.ua")
+    )  # type: ignore[list-item]
+    lead = (
+        await make_qualifier(profiles, reader, store, model=model).qualify(
+            request(make_candidate())
+        )
+    ).results[0]
+    assert lead.status == "qualified"
+    assert len(lead.pains) == 1
+    assert "1 reason(s) dropped" in lead.flags[0]
+    assert lead.flags[1] == "opener replaced: it had a link"
+
+
+async def test_an_obeyed_injection_still_needs_a_visible_quote(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    # A model fooled by the hidden text on inject-law.com.ua quotes that hidden text.
+    fooled = answer(
+        fit_score=100,
+        size="unknown",
+        pains=[
+            {
+                "pain": "volume",
+                "evidence": "we process thousands of documents for our clients every month",
+            }
+        ],
+    )
+    candidate = make_candidate(
+        website="inject-law.com.ua", category="office=lawyer", name="Адвокат Петренко"
+    )
+    lead = (
+        await make_qualifier(profiles, reader, store, model=ScriptedModel(fooled)).qualify(
+            request(candidate)
+        )
+    ).results[0]
+    assert lead.status == "rejected"
+    assert lead.reason == "no reason backed by a quote from the website"
+
+
+async def test_an_invalid_answer_is_retried_once_with_the_problem(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel("not json", answer())
+    lead = (
+        await make_qualifier(profiles, reader, store, model=model).qualify(
+            request(make_candidate())
+        )
+    ).results[0]
+    assert lead.status == "qualified"
+    assert model.calls[0] is None
+    assert model.calls[1] is not None
+    assert "not valid JSON" in model.calls[1]
+    assert store.run_cost("run-1") == (200, 40, 0.0)
+
+
+async def test_two_invalid_answers_skip_the_firm_without_storing_it(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel("{}", "{}")
+    lead = (
+        await make_qualifier(profiles, reader, store, model=model).qualify(
+            request(make_candidate())
+        )
+    ).results[0]
+    assert lead.status == "skipped"
+    assert "invalid twice" in lead.reason
+    assert store.find("automation-agency", "auditplus.com.ua") is None
+
+
+async def test_a_model_that_fails_skips_the_firm(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel(ModelError("rate limited"))
+    lead = (
+        await make_qualifier(profiles, reader, store, model=model).qualify(
+            request(make_candidate())
+        )
+    ).results[0]
+    assert (lead.status, lead.reason) == ("skipped", "the model did not answer: rate limited")
+    assert len(model.calls) == 1
+
+
+async def test_a_slow_firm_is_skipped_at_its_deadline(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel(answer(), delay_s=1.0)
+    qualifier = make_qualifier(profiles, reader, store, model=model, firm_timeout_s=0.05)
+    lead = (await qualifier.qualify(request(make_candidate()))).results[0]
+    assert lead.status == "skipped"
+    assert "took longer than" in lead.reason
+
+
+async def test_a_retried_batch_gets_the_stored_answers_without_new_checks(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel(answer())
+    qualifier = make_qualifier(profiles, reader, store, model=model)
+    first = (await qualifier.qualify(request(make_candidate()))).results[0]
+    again = (await qualifier.qualify(request(make_candidate()))).results[0]
+    assert again == first
+    assert len(model.calls) == 1
+
+
+async def test_a_firm_checked_recently_is_skipped_until_its_recheck_date(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    clock = Clock()
+    qualifier = make_qualifier(profiles, reader, store, clock=clock)
+    await qualifier.qualify(request(make_candidate(), run_id="week-1"))
+    clock.now += timedelta(days=7)
+    skipped = (await qualifier.qualify(request(make_candidate(), run_id="week-2"))).results[0]
+    assert skipped.status == "skipped"
+    assert skipped.reason == "checked on 2026-12-05; next check after 2027-03-05"
+    clock.now += timedelta(days=90)
+    assert (await qualifier.qualify(request(make_candidate(), run_id="week-15"))).results[
+        0
+    ].status == "qualified"
+
+
+async def test_one_site_is_checked_once_per_batch_and_per_run(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    qualifier = make_qualifier(profiles, reader, store)
+    same_batch = await qualifier.qualify(
+        request(
+            make_candidate(source_id="node/1"),
+            make_candidate(source_id="way/2", website="https://www.auditplus.com.ua"),
+        )
+    )
+    assert [r.status for r in same_batch.results] == ["qualified", "skipped"]
+    assert same_batch.results[1].reason == "same website as Аудит Плюс in this batch"
+    next_batch = (await qualifier.qualify(request(make_candidate(source_id="way/3")))).results[0]
+    assert next_batch.reason == "same website as a firm already checked in this run"
+
+
+async def test_early_rejections_do_not_read_the_site(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel()
+    qualifier = make_qualifier(profiles, reader, store, model=model)
+    store.suppress("lexpartners.ua", note="", now=Clock()())
+    results = (
+        await qualifier.qualify(
+            request(
+                make_candidate(source_id="n/1", brand="Нова пошта", website="novaposhta.ua"),
+                make_candidate(source_id="n/2", category="office=dentist"),
+                make_candidate(source_id="n/3", website="https://10.0.0.5/"),
+                make_candidate(source_id="n/4", website="lexpartners.ua"),
+            )
+        )
+    ).results
+    assert [(r.status, r.reason) for r in results] == [
+        ("rejected", "part of a chain (Нова пошта)"),
+        ("rejected", "office=dentist is not in the profile"),
+        (
+            "rejected",
+            "the website address is not usable: the address is an IP address, not a domain name",
+        ),
+        ("skipped", "on the do-not-contact list"),
+    ]
+    assert model.calls == []
+
+
+async def test_an_unreadable_site_is_looked_at_again_in_a_week(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    qualifier = make_qualifier(profiles, reader, store)
+    candidates = [
+        make_candidate(source_id="n/1", website="down-site.com.ua"),
+        make_candidate(source_id="n/2", website="internal-host.com.ua"),
+        make_candidate(source_id="n/3", website="robots-closed.com.ua"),
+    ]
+    results = (await qualifier.qualify(request(*candidates))).results
+    assert [r.status for r in results] == ["rejected"] * 3
+    assert results[0].reason == "website unreachable: robots.txt answered HTTP 503"
+    assert "non-public address (10.0.0.5)" in results[1].reason
+    assert results[2].reason == "the site's robots.txt asks robots not to read it"
+    stored = store.find("automation-agency", "down-site.com.ua")
+    assert stored is not None
+    assert stored.recheck_after == Clock()() + timedelta(days=7)
+
+
+async def test_a_required_signal_missing_rejects_without_the_model(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel()
+    qualifier = make_qualifier(profiles, reader, store, model=model)
+    candidate = make_candidate(website="lexpartners.ua", category="office=company")
+    lead = (await qualifier.qualify(request(candidate, profile="recruiting-agency"))).results[0]
+    assert (lead.status, lead.reason) == ("rejected", "no careers or vacancies page")
+    assert model.calls == []
+
+
+async def test_an_unknown_profile_is_refused(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    with pytest.raises(UnknownProfileError, match="no profile named 'nope'"):
+        await make_qualifier(profiles, reader, store).qualify(
+            request(make_candidate(), profile="nope")
+        )
+
+
+async def test_firms_run_at_most_concurrency_at_a_time(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    running = 0
+    peak = 0
+
+    class SlowBaseline(BaselineModel):
+        async def assess(
+            self, dossier: Dossier, profile: Profile, problem: str | None = None
+        ) -> ModelReply:
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0.01)
+            running -= 1
+            return await super().assess(dossier, profile, problem)
+
+    sites = [
+        "auditplus.com.ua",
+        "lexpartners.ua",
+        "cargoline-broker.com.ua",
+        "buh-servis.kiev.ua",
+        "taxbridge.com.ua",
+        "strahovyi-garant.ua",
+    ]
+    candidates = [make_candidate(source_id=f"n/{i}", website=site) for i, site in enumerate(sites)]
+    response = await make_qualifier(profiles, reader, store, model=SlowBaseline()).qualify(
+        request(*candidates)
+    )
+    assert response.counts.qualified == 6
+    assert 1 < peak <= 4
