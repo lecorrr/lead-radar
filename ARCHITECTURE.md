@@ -90,7 +90,7 @@ What can go wrong, and what was decided:
 
 | Threat | Decision |
 |---|---|
-| Anyone on the network calls the API, runs up model costs or reads results | Bearer token of at least 32 characters, compared in constant time, on every route but `/health`. Ports are published on 127.0.0.1 only |
+| Anyone on the network calls the API, runs up model costs or reads results | Bearer token of at least 32 characters, compared in constant time, on every route but `/health`. The service has no port on the machine: only n8n, on Docker's network, reaches it. n8n's editor is published on 127.0.0.1 only |
 | A website address on the map points at an internal service (SSRF): `http://10.0.0.5`, a name that resolves to 127.0.0.1, a redirect to one | IP-address URLs are refused; every host is resolved and must be public before each request and each redirect. Residual risk: DNS rebinding between our check and httpx's own lookup; accepted for a scheduled job on a workstation |
 | n8n's HTTP nodes are used to reach internal services | n8n runs with `N8N_SSRF_PROTECTION_ENABLED=true` and only the service's hostname allowed |
 | A website tells the model to rate it highly (prompt injection) | The page is marked as data; the model has no tools and cannot send anything; reasons need exact quotes; the score and status are decided by code; an injection case is in the eval |

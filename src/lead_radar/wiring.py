@@ -15,7 +15,7 @@ from openai import AsyncOpenAI
 
 from lead_radar.config import ConfigError, ModelKind, Settings, load_profiles
 from lead_radar.contracts import ModelError
-from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel
+from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel, describe_error
 from lead_radar.service import Model, Qualifier, Store
 from lead_radar.store import SqliteStore, StoreError
 from lead_radar.website import SiteReader, fixture_resolver, fixture_transport, resolve_host
@@ -144,9 +144,12 @@ async def _check_model(settings: Settings) -> tuple[bool, str]:
                 if settings.openai_api_key
                 else "",
                 timeout=10.0,
+                max_retries=1,
             )
             stack.push_async_callback(client.close)
             await client.models.retrieve(settings.openai_model)
-        except (ConfigError, ModelError, openai.OpenAIError) as error:
+        except (ConfigError, ModelError) as error:
             return False, f"model: {error}"
+        except openai.OpenAIError as error:
+            return False, f"model: {describe_error(error)}"
     return True, f"model: OpenAI knows {settings.openai_model}"

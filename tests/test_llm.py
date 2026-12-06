@@ -5,11 +5,18 @@ from collections.abc import Callable
 from typing import Any
 
 import httpx
+import openai
 import pytest
 from openai import AsyncOpenAI
 
 from lead_radar.contracts import Dossier, ModelError, PageText, Profile, Signals
-from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel, openai_cost_usd
+from lead_radar.llm import (
+    BaselineModel,
+    OllamaModel,
+    OpenAIModel,
+    describe_error,
+    openai_cost_usd,
+)
 from lead_radar.qualify import PROMPT_VERSION, ground_pains, parse_answer
 from tests.conftest import make_candidate
 
@@ -137,6 +144,36 @@ async def test_openai_failures_are_model_errors(
     model = openai_model(lambda request: response)
     with pytest.raises(ModelError, match=problem):
         await model.assess(dossier(), profile)
+
+
+async def test_openai_connection_failures_name_the_cause(profile: Profile) -> None:
+    def unreachable(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("[Errno -3] Temporary failure in name resolution", request=request)
+
+    with pytest.raises(
+        ModelError, match=r"Connection error\.; caused by ConnectError: .*name resolution"
+    ):
+        await openai_model(unreachable).assess(dossier(), profile)
+
+
+def test_describe_error_skips_causes_that_repeat_their_wrapper() -> None:
+    low = OSError("[Errno 111] Connection refused")
+    middle = httpx.ConnectError("[Errno 111] Connection refused")
+    middle.__cause__ = low
+    top = openai.APIConnectionError(request=httpx.Request("GET", "https://api.openai.test"))
+    top.__cause__ = middle
+    assert describe_error(top) == (
+        "APIConnectionError: Connection error.; "
+        "caused by ConnectError: [Errno 111] Connection refused"
+    )
+
+
+def test_describe_error_ends_on_a_loop_and_names_an_empty_error() -> None:
+    first = ValueError()
+    second = KeyError("missing")
+    first.__cause__ = second
+    second.__cause__ = first
+    assert describe_error(first) == "ValueError; caused by KeyError: 'missing'"
 
 
 def test_cost_is_known_only_for_listed_models() -> None:

@@ -31,4 +31,4 @@ for id in LeadRadarNotify1 LeadRadarError01 LeadRadarMain001; do
   n8n_cli publish:workflow --id="$id"
 done
 docker compose up -d --wait n8n
-echo "Done. Open http://localhost:5678 and run 'Lead radar' with its Run now node."
+echo "Done. Open http://$(docker compose port n8n 5678) and run 'Lead radar' with its Run now node."

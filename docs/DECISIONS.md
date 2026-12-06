@@ -121,8 +121,9 @@ first message, under the agency's legal basis.
   addresses. The service checks every website address itself, before each request and redirect.
 - **Task runners**: n8n runs Code nodes in its internal runner. n8n now recommends the external
   runner (the `n8nio/runners` image beside n8n); it is a compose change for a production setup.
-- **Ports** are published on 127.0.0.1 only; the service runs as a non-root user on a read-only
-  file system.
+- **Ports**: only n8n's editor is published, on 127.0.0.1 and a port set in `.env`; the service
+  has none, since n8n reaches it on Docker's network. The service runs as a non-root user on a
+  read-only file system.
 
 ## 10. Left out on purpose
 

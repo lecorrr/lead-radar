@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 (2026-12-06)
+
+- The service no longer takes a port on the machine: n8n reaches it on Docker's network. This
+  avoids a clash with any other program on port 8000.
+- n8n's editor port is a setting, `N8N_PORT` in `.env` (default 5678).
+- Model errors name their cause, in `lead-radar doctor` and in the reasons of skipped firms:
+  "Connection error." now says whether the name lookup or the connection failed.
+
 ## 0.1.1 (2026-12-05)
 
 Documentation only.

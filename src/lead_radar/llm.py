@@ -38,6 +38,22 @@ OPENAI_PRICES: dict[str, tuple[float, float]] = {
 }
 
 
+def describe_error(error: BaseException) -> str:
+    """The error and its causes: "Connection error." alone hides whether DNS, TCP or TLS failed."""
+    parts: list[str] = []
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen and len(parts) < 4:
+        seen.add(id(current))
+        text = str(current).strip()
+        if not parts or text not in parts[-1]:  # a cause that repeats its wrapper adds nothing
+            parts.append(f"{type(current).__name__}: {text}" if text else type(current).__name__)
+        current = current.__cause__ or (
+            None if current.__suppress_context__ else current.__context__
+        )
+    return "; caused by ".join(parts)
+
+
 def openai_cost_usd(model: str, input_tokens: int, output_tokens: int) -> float | None:
     price = OPENAI_PRICES.get(model)
     if price is None:
@@ -86,7 +102,7 @@ class OpenAIModel:
                 store=False,
             )
         except openai.OpenAIError as error:
-            raise ModelError(f"{self.name}: {type(error).__name__}: {error}") from error
+            raise ModelError(f"{self.name}: {describe_error(error)}") from error
         duration_ms = round((time.perf_counter() - started) * 1000)
         if response.status == "incomplete":
             details = response.incomplete_details
@@ -134,7 +150,7 @@ class OllamaModel:
         try:
             response = await self._http.post("/api/chat", json=body)
         except httpx.HTTPError as error:
-            raise ModelError(f"{self.name}: {type(error).__name__}: {error}") from error
+            raise ModelError(f"{self.name}: {describe_error(error)}") from error
         if response.status_code != 200:
             raise ModelError(f"{self.name}: HTTP {response.status_code}: {response.text[:300]}")
         try:
@@ -161,7 +177,7 @@ class OllamaModel:
             response.raise_for_status()
             names = {model.get("name") for model in response.json().get("models", [])}
         except (httpx.HTTPError, ValueError, AttributeError) as error:
-            raise ModelError(f"Ollama at {self._http.base_url}: {error}") from error
+            raise ModelError(f"Ollama at {self._http.base_url}: {describe_error(error)}") from error
         wanted = self._model if ":" in self._model else f"{self._model}:latest"
         if wanted not in names:
             raise ModelError(f"Ollama has no {self._model}; run `ollama pull {self._model}`")

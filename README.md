@@ -75,10 +75,12 @@ local Ollama.
    `TELEGRAM_BOT_TOKEN` with `TELEGRAM_CHAT_ID` if you want the summaries.
 2. **Airtable.** Create an empty base, then `make airtable`: it creates the `Leads` table with
    its fields, or adds the fields an existing one lacks.
-3. **Start.** `make up` builds the service and starts it with n8n (both on 127.0.0.1).
-4. **Load n8n.** Open http://localhost:5678 once to create n8n's owner account, then
-   `make n8n-setup`: it imports the three workflows and their credentials, publishes them
-   and restarts n8n, which applies them.
+3. **Start.** `make up` builds the service and starts it with n8n. Only n8n's editor gets a
+   port on this machine, 127.0.0.1:5678; if another program already uses it, set `N8N_PORT`
+   in `.env`. n8n reaches the service inside Docker's network.
+4. **Load n8n.** Open http://localhost:5678 (or your `N8N_PORT`) once to create n8n's owner
+   account, then `make n8n-setup`: it imports the three workflows and their credentials,
+   publishes them and restarts n8n, which applies them.
 5. **Run.** In n8n open *Lead radar* and press *Execute workflow*, or wait for Monday.
 
 `docker compose exec lead-radar lead-radar doctor` checks the token, the profiles, the database

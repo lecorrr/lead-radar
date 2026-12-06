@@ -109,6 +109,26 @@ def test_doctor_fails_without_an_openai_key(
     assert "FAIL model: the openai model needs OPENAI_API_KEY" in capsys.readouterr().out
 
 
+def test_doctor_names_why_openai_cannot_be_reached(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LEAD_RADAR_MODEL", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("OPENAI_BASE_URL", "http://127.0.0.1:9/v1")  # nothing listens on port 9
+    assert cli.main(["doctor"]) == 1
+    out = capsys.readouterr().out
+    assert "FAIL model: APIConnectionError: Connection error.; caused by ConnectError" in out
+
+
 def test_make_env_writes_the_secrets(isolated: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["make-env"]) == 0
     text = (isolated / ".env").read_text(encoding="utf-8")
