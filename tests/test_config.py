@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 from pathlib import Path
 
@@ -9,7 +10,9 @@ import yaml
 
 from lead_radar.config import (
     PROFILES_DIR,
+    PROJECT_ROOT,
     ConfigError,
+    Settings,
     load_profile,
     load_profiles,
     load_settings,
@@ -97,6 +100,45 @@ def test_invalid_values_are_errors(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setenv("LEAD_RADAR_CONCURRENCY", "0")
     with pytest.raises(ConfigError, match="concurrency"):
         load_settings(dict(os.environ), tmp_path / "missing.env")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://download.geofabrik.de/europe/ukraine-latest.osm.pbf",
+        "https://download.geofabrik.de/europe/ukraine.html",
+        "https://download.geofabrik.de/europe/ukraine-latest.osm.pbf?x=1",
+    ],
+)
+def test_the_map_must_be_an_https_pbf_file(
+    url: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("LEAD_RADAR_MAP_URL", url)
+    with pytest.raises(ConfigError, match=r"map_url: Value error, must be an https://"):
+        load_settings(dict(os.environ), tmp_path / "missing.env")
+
+
+# Defaults that compose.yaml sets on purpose to something else than the code does.
+COMPOSE_ONLY = {
+    "LEAD_RADAR_OLLAMA_URL": "inside Docker, Ollama on this machine is host.docker.internal",
+}
+
+
+def test_compose_defaults_match_the_code() -> None:
+    """compose.yaml repeats some defaults (${NAME:-default}); they must not drift apart."""
+    compose = yaml.safe_load((PROJECT_ROOT / "compose.yaml").read_text(encoding="utf-8"))
+    environment = compose["services"]["lead-radar"]["environment"]
+    pattern = re.compile(r"^\$\{(LEAD_RADAR_[A-Z_]+):-(.*)\}$")
+    checked = 0
+    for name, value in environment.items():
+        match = pattern.match(str(value))
+        if match is None or match.group(1) in COMPOSE_ONLY:
+            continue
+        assert match.group(1) == name
+        field = Settings.model_fields[name.removeprefix("LEAD_RADAR_").lower()]
+        assert match.group(2) == str(field.default), name
+        checked += 1
+    assert checked >= 4
 
 
 def test_make_env_fills_only_empty_generated_secrets(tmp_path: Path) -> None:

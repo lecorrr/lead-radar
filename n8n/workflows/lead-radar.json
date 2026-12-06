@@ -80,12 +80,6 @@
               "type": "string"
             },
             {
-              "id": "4ada3de1-3b69-5532-b9a9-7588fcf69b19",
-              "name": "overpass_url",
-              "value": "https://overpass-api.de/api/interpreter",
-              "type": "string"
-            },
-            {
               "id": "8e622cd6-454c-5864-8158-87ba7a75e30e",
               "name": "airtable_url",
               "value": "https://api.airtable.com",
@@ -124,15 +118,19 @@
     },
     {
       "parameters": {
-        "url": "={{ $json.lead_radar_url }}/api/v1/profiles/{{ $json.profile }}",
+        "method": "POST",
+        "url": "={{ $json.lead_radar_url }}/api/v1/firms",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ profile: $json.profile, area_relation_id: $json.area_relation_id, area_label: $json.area_label }) }}",
         "options": {
-          "timeout": 15000
+          "timeout": 1200000
         }
       },
-      "id": "44c733e1-49ce-5ef9-8700-9f59ecf60567",
-      "name": "Get profile",
+      "id": "c93e5bfb-0352-5dd2-a629-22780d99f359",
+      "name": "Find firms (lead-radar)",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
@@ -145,77 +143,21 @@
           "name": "Lead radar API"
         }
       },
+      "notes": "The first search downloads the map file (about 850 MB for Ukraine) and can take minutes.",
       "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000
-    },
-    {
-      "parameters": {
-        "jsCode": "// Builds the Overpass query from the profile's map tags and the area in Config.\nconst config = $('Config').first().json;\nconst profile = $input.first().json;\nconst TAG = /^[a-z_:]+=[a-z0-9_:;-]+$/;\n\nconst relationId = Number(config.area_relation_id);\nif (!Number.isInteger(relationId) || relationId <= 0) {\n  throw new Error(`Config.area_relation_id must be an OpenStreetMap relation id, got ${config.area_relation_id}`);\n}\nconst tags = (profile.osm || []).map((entry) => entry.tag);\nif (tags.length === 0 || !tags.every((tag) => TAG.test(tag))) {\n  throw new Error(`profile ${config.profile} has no usable map tags`);\n}\n// An Overpass area id is the relation id plus 3,600,000,000.\nconst area = 3600000000 + relationId;\nconst selectors = tags.flatMap((tag) => {\n  const [key, value] = tag.split('=');\n  return ['website', 'contact:website'].map((site) => `  nwr[\"${key}\"=\"${value}\"][\"${site}\"](area.city);`);\n});\nconst query = ['[out:json][timeout:90];', `area(id:${area})->.city;`, '(', ...selectors, ');', 'out center tags;'].join('\\n');\nreturn [{ json: { query, tags } }];\n"
-      },
-      "id": "3b46217e-e4d2-5bc0-9983-6dfc9a8f7ecb",
-      "name": "Overpass query",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        880,
-        300
-      ]
-    },
-    {
-      "parameters": {
-        "method": "POST",
-        "url": "={{ $('Config').first().json.overpass_url }}",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "User-Agent",
-              "value": "lead-radar/0.1 (+https://github.com/lecorrr/lead-radar)"
-            }
-          ]
-        },
-        "sendBody": true,
-        "contentType": "form-urlencoded",
-        "bodyParameters": {
-          "parameters": [
-            {
-              "name": "data",
-              "value": "={{ $json.query }}"
-            }
-          ]
-        },
-        "options": {
-          "timeout": 120000,
-          "response": {
-            "response": {
-              "responseFormat": "json"
-            }
-          }
-        }
-      },
-      "id": "114f3859-eaff-5856-97c6-56290fda2bee",
-      "name": "Find firms (OpenStreetMap)",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1100,
-        300
-      ],
-      "retryOnFail": true,
-      "maxTries": 3,
+      "maxTries": 2,
       "waitBetweenTries": 5000
     },
     {
       "parameters": {
-        "jsCode": "// Map elements in the service's Candidate shape, in batches for POST /api/v1/qualify.\n// Each run takes the next max_firms firms, so a whole city is covered over the weeks.\nconst config = $('Config').first().json;\nconst { tags } = $('Overpass query').first().json;\nconst answer = $input.first().json;\nif (!Array.isArray(answer.elements)) {\n  throw new Error(`Overpass answered without an elements list: ${JSON.stringify(answer).slice(0, 200)}`);\n}\nconst LIMITS = { name: 200, website: 500, phone: 60, email: 200, address: 300, city: 100, brand: 200 };\nconst maxFirms = Number(config.max_firms);\nconst batchSize = Number(config.batch_size);\nif (!Number.isInteger(maxFirms) || maxFirms < 1) {\n  throw new Error(`Config.max_firms must be a whole number above 0, got ${config.max_firms}`);\n}\nif (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 25) {\n  throw new Error(`Config.batch_size must be 1 to 25, got ${config.batch_size}`);\n}\n\n// OSM allows several values separated by \";\"; the first is the main one.\nfunction first(value) {\n  return typeof value === 'string' ? value.split(';')[0].trim() : '';\n}\nfunction cut(value, field) {\n  const text = first(value);\n  return text ? text.slice(0, LIMITS[field]) : null;\n}\nfunction categoryOf(osm) {\n  return tags.find((tag) => {\n    const [key, value] = tag.split('=');\n    return osm[key] === value;\n  }) || null;\n}\n\nconst seen = new Set();\nconst firms = [];\nfor (const element of answer.elements) {\n  const osm = element.tags || {};\n  const id = `${element.type}/${element.id}`;\n  const name = cut(osm.name || osm['name:uk'] || osm['name:en'], 'name');\n  const website = cut(osm.website || osm['contact:website'], 'website');\n  const category = categoryOf(osm);\n  if (seen.has(id) || !name || !website || !category) continue;\n  seen.add(id);\n  const street = [first(osm['addr:street']), first(osm['addr:housenumber'])].filter(Boolean).join(', ');\n  firms.push({\n    source: 'osm',\n    source_id: id,\n    name,\n    category,\n    website,\n    phone: cut(osm.phone || osm['contact:phone'], 'phone'),\n    email: cut(osm.email || osm['contact:email'], 'email'),\n    address: street ? street.slice(0, LIMITS.address) : null,\n    city: cut(osm['addr:city'] || config.area_label, 'city'),\n    brand: cut(osm.brand, 'brand'),\n    source_url: `https://www.openstreetmap.org/${id}`,\n  });\n}\nfirms.sort((a, b) => a.source_id.localeCompare(b.source_id));\n\n// Saved only when a scheduled run succeeds, so a failed run retries the same firms.\nconst state = $getWorkflowStaticData('global');\nconst start = Number.isInteger(state.cursor) && state.cursor < firms.length ? state.cursor : 0;\nconst chosen = [...firms.slice(start), ...firms.slice(0, start)].slice(0, maxFirms);\nstate.cursor = firms.length > 0 ? (start + chosen.length) % firms.length : 0;\n\nconst runId = `n8n-${$execution.id}`;\nconst batches = [];\nfor (let index = 0; index < chosen.length; index += batchSize) {\n  batches.push({ json: { profile: config.profile, run_id: runId, candidates: chosen.slice(index, index + batchSize) } });\n}\n// With no firm found, one empty batch still flows on, so the digest reports it.\nreturn batches.length > 0 ? batches : [{ json: { profile: config.profile, run_id: runId, candidates: [] } }];\n"
+        "jsCode": "// Firms from lead-radar, in batches for POST /api/v1/qualify.\n// Each run takes the next max_firms firms, so a whole city is covered over the weeks.\nconst config = $('Config').first().json;\nconst answer = $input.first().json;\nif (!Array.isArray(answer.candidates)) {\n  throw new Error(`lead-radar answered without a candidates list: ${JSON.stringify(answer).slice(0, 200)}`);\n}\nconst maxFirms = Number(config.max_firms);\nconst batchSize = Number(config.batch_size);\nif (!Number.isInteger(maxFirms) || maxFirms < 1) {\n  throw new Error(`Config.max_firms must be a whole number above 0, got ${config.max_firms}`);\n}\nif (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 25) {\n  throw new Error(`Config.batch_size must be 1 to 25, got ${config.batch_size}`);\n}\n// The service sorts the firms by map id, so the cursor points at the same place each week.\nconst firms = answer.candidates;\n\n// Saved only when a scheduled run succeeds, so a failed run retries the same firms.\nconst state = $getWorkflowStaticData('global');\nconst start = Number.isInteger(state.cursor) && state.cursor < firms.length ? state.cursor : 0;\nconst chosen = [...firms.slice(start), ...firms.slice(0, start)].slice(0, maxFirms);\nstate.cursor = firms.length > 0 ? (start + chosen.length) % firms.length : 0;\n\nconst runId = `n8n-${$execution.id}`;\nconst batches = [];\nfor (let index = 0; index < chosen.length; index += batchSize) {\n  batches.push({ json: { profile: config.profile, run_id: runId, candidates: chosen.slice(index, index + batchSize) } });\n}\n// With no firm found, one empty batch still flows on, so the digest reports it.\nreturn batches.length > 0 ? batches : [{ json: { profile: config.profile, run_id: runId, candidates: [] } }];"
       },
       "id": "a2967413-1f61-5239-9750-08bc17babbc9",
       "name": "Firms to batches",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1320,
+        880,
         300
       ]
     },
@@ -243,7 +185,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        1540,
+        1100,
         300
       ],
       "credentials": {
@@ -265,7 +207,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1760,
+        1320,
         300
       ]
     },
@@ -298,7 +240,7 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        1980,
+        1540,
         300
       ]
     },
@@ -326,7 +268,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2200,
+        1760,
         200
       ],
       "credentials": {
@@ -341,14 +283,14 @@
     },
     {
       "parameters": {
-        "jsCode": "// One message for the run: what was checked, what qualified, the best leads, what to retry.\nconst config = $('Config').first().json;\nconst results = $('Qualify (lead-radar)').all().flatMap((item) => item.json.results || []);\nconst leads = results.filter((result) => result.status === 'qualified').sort((a, b) => b.score - a.score);\nconst count = (status) => results.filter((result) => result.status === status).length;\nconst answers = $input.all().map((item) => item.json).filter((json) => Array.isArray(json.createdRecords));\nconst created = answers.reduce((sum, json) => sum + json.createdRecords.length, 0);\nconst updated = answers.reduce((sum, json) => sum + (json.updatedRecords || []).length, 0);\n\nfunction escape(text) {\n  return String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nconst byPriority = ['A', 'B', 'C'].map((p) => `${p} ${leads.filter((lead) => lead.priority === p).length}`).join(' · ');\nconst lines = [`<b>Lead radar</b> · ${escape(config.area_label)} · ${escape(config.profile)}`];\nif (results.length === 0) {\n  lines.push('No firms with a website were found for this area and these categories.');\n} else {\n  const unanswered = results.filter((result) => result.site_error === 'unreachable').length;\n  const silent = unanswered ? ` (${unanswered} ${unanswered === 1 ? 'site' : 'sites'} did not answer)` : '';\n  lines.push(`Checked ${results.length} firms: ${leads.length} qualified (${byPriority}), ${count('rejected')} rejected${silent}, ${count('skipped')} skipped.`);\n}\nif (leads.length > 0) {\n  lines.push(`Airtable: ${created} new, ${updated} updated.`);\n  lines.push('', '<b>Best leads</b>');\n  leads.slice(0, Number(config.digest_top) || 5).forEach((lead, index) => {\n    lines.push(`${index + 1}. ${escape(lead.name)} (${lead.priority}, ${lead.score}): ${escape(lead.pitch_label)}, ${escape(lead.website)}`);\n  });\n}\nconst retried = results.filter((result) => result.status === 'skipped' && /model|took longer/.test(result.reason));\nif (retried.length > 0) {\n  lines.push('', `${retried.length} firm(s) could not be assessed and will be tried next run.`);\n}\nreturn [{ json: { text: lines.join('\\n') } }];\n"
+        "jsCode": "// One message for the run: what was checked, what qualified, the best leads, what to retry.\nconst config = $('Config').first().json;\nconst found = $('Find firms (lead-radar)').first().json;\nconst results = $('Qualify (lead-radar)').all().flatMap((item) => item.json.results || []);\nconst leads = results.filter((result) => result.status === 'qualified').sort((a, b) => b.score - a.score);\nconst count = (status) => results.filter((result) => result.status === status).length;\nconst answers = $input.all().map((item) => item.json).filter((json) => Array.isArray(json.createdRecords));\nconst created = answers.reduce((sum, json) => sum + json.createdRecords.length, 0);\nconst updated = answers.reduce((sum, json) => sum + (json.updatedRecords || []).length, 0);\n\nfunction escape(text) {\n  return String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\n\nconst byPriority = ['A', 'B', 'C'].map((p) => `${p} ${leads.filter((lead) => lead.priority === p).length}`).join(' · ');\nconst onMap = Array.isArray(found.candidates) ? found.candidates.length : 0;\nconst dataTime = found.map && typeof found.map.data_time === 'string' ? found.map.data_time.slice(0, 10) : null;\nconst mapData = `map data of ${dataTime ? escape(dataTime) : 'an unknown date'}`;\nconst lines = [`<b>Lead radar</b> · ${escape(config.area_label)} · ${escape(config.profile)}`];\nif (results.length === 0) {\n  lines.push(`No firms with a website were found for this area and these categories (${mapData}).`);\n} else {\n  const unanswered = results.filter((result) => result.site_error === 'unreachable').length;\n  const silent = unanswered ? ` (${unanswered} ${unanswered === 1 ? 'site' : 'sites'} did not answer)` : '';\n  lines.push(`Checked ${results.length} of ${onMap} firms on the map (${mapData}): ${leads.length} qualified (${byPriority}), ${count('rejected')} rejected${silent}, ${count('skipped')} skipped.`);\n}\nif (leads.length > 0) {\n  lines.push(`Airtable: ${created} new, ${updated} updated.`);\n  lines.push('', '<b>Best leads</b>');\n  leads.slice(0, Number(config.digest_top) || 5).forEach((lead, index) => {\n    lines.push(`${index + 1}. ${escape(lead.name)} (${lead.priority}, ${lead.score}): ${escape(lead.pitch_label)}, ${escape(lead.website)}`);\n  });\n}\nconst retried = results.filter((result) => result.status === 'skipped' && /model|took longer/.test(result.reason));\nif (retried.length > 0) {\n  lines.push('', `${retried.length} firm(s) could not be assessed and will be tried next run.`);\n}\nreturn [{ json: { text: lines.join('\\n') } }];\n"
       },
       "id": "8eb8d280-06ea-5a21-ae91-f696026cd4bb",
       "name": "Digest",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2420,
+        1980,
         300
       ]
     },
@@ -377,7 +319,7 @@
       "type": "n8n-nodes-base.executeWorkflow",
       "typeVersion": 1.2,
       "position": [
-        2640,
+        2200,
         300
       ]
     }
@@ -409,36 +351,14 @@
       "main": [
         [
           {
-            "node": "Get profile",
+            "node": "Find firms (lead-radar)",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Get profile": {
-      "main": [
-        [
-          {
-            "node": "Overpass query",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Overpass query": {
-      "main": [
-        [
-          {
-            "node": "Find firms (OpenStreetMap)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Find firms (OpenStreetMap)": {
+    "Find firms (lead-radar)": {
       "main": [
         [
           {

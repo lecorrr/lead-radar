@@ -64,7 +64,8 @@ class _Input(BaseModel):
 
 
 class Candidate(_Input):
-    """One firm as a source describes it. n8n maps every source to this shape."""
+    """One firm as a source describes it. Every source is mapped to this shape: the map by
+    osm.py, another source by its own n8n branch."""
 
     source: Literal["osm", "manual"]
     source_id: str = Field(min_length=1, max_length=100)
@@ -93,6 +94,31 @@ class QualifyRequest(_Input):
     # n8n's execution id: a retried batch of the same run gets its stored answers back.
     run_id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")
     candidates: list[Candidate] = Field(max_length=25)
+
+
+class FirmsRequest(_Input):
+    """Which firms to find: a profile's map tags inside one area of the map."""
+
+    profile: str = Field(pattern=ID_PATTERN)
+    # The OpenStreetMap relation of the area, such as a city: openstreetmap.org/relation/<id>.
+    area_relation_id: int = Field(gt=0, lt=2**40)
+    # The city of firms that have none on the map; the relation's own name when not given.
+    area_label: str | None = Field(default=None, max_length=100)
+
+
+class MapInfo(BaseModel):
+    url: str
+    downloaded_at: datetime
+    # The time the map data was current, from the file's header, when the file says so.
+    data_time: datetime | None
+
+
+class FirmsResponse(BaseModel):
+    profile: str
+    area_relation_id: int
+    area_name: str | None
+    map: MapInfo
+    candidates: list[Candidate]
 
 
 # --- read from a website ------------------------------------------------------------------

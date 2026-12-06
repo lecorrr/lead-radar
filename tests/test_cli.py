@@ -7,13 +7,16 @@ from pathlib import Path
 import pytest
 
 from lead_radar import cli
+from lead_radar.contracts import Candidate
 from lead_radar.n8n import CREDENTIALS
+from tests.maps import AREA_ID, INSIDE, write_map
 
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Every command here uses a temporary database and .env, never the checkout's."""
     monkeypatch.setenv("LEAD_RADAR_DB_PATH", str(tmp_path / "radar.sqlite3"))
+    monkeypatch.setenv("LEAD_RADAR_MAP_DIR", str(tmp_path / "map"))
     monkeypatch.setattr("lead_radar.config.ENV_FILE", tmp_path / "missing.env")
     monkeypatch.setattr("lead_radar.cli.ENV_FILE", tmp_path / ".env")
     monkeypatch.setattr(
@@ -33,7 +36,7 @@ def every_command(parser: argparse.ArgumentParser) -> list[argparse.ArgumentPars
 
 def test_every_command_has_a_handler() -> None:
     commands = every_command(cli._parser())
-    assert len(commands) == 11
+    assert len(commands) == 12
     for command in commands:
         assert callable(command.get_default("handler")), command.prog
 
@@ -84,6 +87,43 @@ def test_qualify_from_a_file(
     assert out.startswith("run cli-")
     assert "Бух Сервіс | buh-servis.kiev.ua" in out
     assert cli.main(["review", "--run", "no-such-run"]) == 1
+    assert "run no-such-run checked no firms" in capsys.readouterr().err
+
+
+def test_firms_lists_the_firms_of_an_area_without_n8n(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (isolated / "map").mkdir()
+    write_map(isolated / "map" / "ukraine-latest.osm.pbf")
+    assert cli.main(["firms", "--area", str(AREA_ID)]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith(
+        "4 firms in Тестоград (relation 421866), map data of 2026-12-05 21:20 UTC, downloaded "
+    )
+    assert lines[1] == "office=accountant      Аудит Плюс | auditplus.com.ua"
+    assert cli.main(["firms", "--area", str(AREA_ID), "--json", "--label", "Тест"]) == 0
+    firms = json.loads(capsys.readouterr().out)
+    assert [firm["source_id"] for firm in firms] == list(INSIDE)
+    assert firms[0]["city"] == "Тест"
+    assert all(Candidate.model_validate(firm) for firm in firms)
+
+
+def test_firms_explains_an_area_or_profile_it_cannot_use(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (isolated / "map").mkdir()
+    write_map(isolated / "map" / "ukraine-latest.osm.pbf")
+    assert cli.main(["firms", "--area", "5"]) == 2
+    assert "relation 5 is not in ukraine-latest.osm.pbf" in capsys.readouterr().err
+    assert cli.main(["firms", "--area", "5", "--profile", "nope"]) == 2
+    assert "no profile named 'nope'" in capsys.readouterr().err
+
+
+def test_review_before_any_run_says_what_to_do(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["review"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "run the Lead radar workflow in n8n first" in captured.err
 
 
 def test_a_configuration_problem_exits_with_2(
@@ -103,6 +143,24 @@ def test_doctor_reports_each_piece(
     out = capsys.readouterr().out
     assert "ok   profiles: automation-agency, recruiting-agency" in out
     assert "ok   model: rules baseline" in out
+    assert (
+        "ok   map: none yet; the first search downloads "
+        "https://download.geofabrik.de/europe/ukraine-latest.osm.pbf" in out
+    )
+
+
+def test_doctor_shows_the_map_copy_and_fails_on_a_damaged_one(
+    isolated: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LEAD_RADAR_MODEL", "baseline")
+    monkeypatch.setenv("LEAD_RADAR_API_TOKEN", "x" * 32)
+    (isolated / "map").mkdir()
+    copy = write_map(isolated / "map" / "ukraine-latest.osm.pbf")
+    assert cli.main(["doctor"]) == 0
+    assert f"ok   map: {copy}, downloaded " in capsys.readouterr().out
+    copy.write_bytes(b"cut short")
+    assert cli.main(["doctor"]) == 1
+    assert "FAIL map: ukraine-latest.osm.pbf is not a readable OSM file" in capsys.readouterr().out
 
 
 def test_doctor_fails_without_an_openai_key(

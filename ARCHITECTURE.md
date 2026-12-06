@@ -4,42 +4,76 @@
 
 ```
 n8n "Lead radar" (weekly schedule, or by hand)
-  Config ─► GET /api/v1/profiles/{name} ─► Overpass API (OpenStreetMap)
-        what to look for                     firms of those kinds that list a website
+  Config ─► POST /api/v1/firms (profile, area) ─► lead-radar service
+                     the area's firms from the OpenStreetMap extract, which the service
+                     downloads from Geofabrik at most weekly and reads with pyosmium
   ─► Firms to batches (Code) ─► POST /api/v1/qualify, 8 firms per call ─► lead-radar service
   ─► Leads to Airtable records (Code) ─► upsert to Airtable, 10 per call, merged on "Lead key"
   ─► Digest (Code) ─► "Lead radar · notify" sub-workflow ─► Telegram
 errors in any of them ─► "Lead radar · errors" ─► "Lead radar · notify" ─► Telegram
 ```
 
-n8n owns everything that talks to other systems on a schedule: the map, Airtable, Telegram.
-The Python service owns the judgement: what counts as a good lead and why. It reads websites
-and calls the model, but it never contacts a firm and never writes to the CRM.
+n8n owns the schedule, the order of the steps and the systems a person sees: Airtable and
+Telegram. The Python service owns the data work and the judgement: which firms are in the
+area, and what counts as a good lead and why. It reads the map file and websites and calls the
+model, but it never contacts a firm and never writes to the CRM.
 
 ## Modules
 
-The service is one flat package, `src/lead_radar/`, about 1,900 lines.
+The service is one flat package, `src/lead_radar/`, about 2,400 statements.
 
 | File | Owns | May import |
 |---|---|---|
 | `contracts.py` | The shared types: candidate, request and response, page, signals, the model's answer, the profile; the two error types the adapters raise | pydantic |
 | `signals.py` | **Logic.** HTML to visible text, links worth following, role mailboxes, phones, contact form, client portal, careers page, chat widget, language | contracts, bs4 |
 | `qualify.py` | **Logic.** Website address checks, the prompt (versioned) and its JSON schema, which parts of the answer survive (quotes, pitch, opener), the score and the decision | contracts, signals |
+| `osm.py` | **Logic.** An area from its boundary ways (joined end to end into rings), inside or not (even-odd over all rings), map objects to candidates | contracts |
+| `osm_extract.py` | The map file: download with the .md5 check, weekly refresh, the old copy kept when a refresh fails; five filtered pyosmium passes; one search at a time, with saved scans | contracts, osm, httpx, osmium |
 | `website.py` | Reading a site: robots.txt, public-address check before every request, redirects, size and time limits; the saved-sites stand-in | contracts, signals, httpx |
 | `llm.py` | OpenAI (Responses API, strict schema, not stored), Ollama (local, schema-held), and the rules baseline | contracts, qualify, openai, httpx |
 | `store.py` | SQLite: firms checked and when to look again, the do-not-contact list, a trace of every model call; numbered migrations | contracts |
 | `service.py` | One batch: skip, read, assess, check, decide, store, per firm, concurrently, each within a deadline | contracts, signals, qualify, store (types) |
 | `config.py` | Settings from the environment (unknown `LEAD_RADAR_*` names are errors), profiles from YAML, `.env` setup | contracts |
 | `wiring.py` | The only place that picks implementations; `doctor` | everything above |
-| `api.py` | FastAPI: bearer token, body size limit, request ids, the three routes | service, wiring |
+| `api.py` | FastAPI: bearer token, body size limit, request ids, the four routes | service, osm_extract, wiring |
+| `review.py` | **Logic.** A run as text for a person: every decision with the model's own fit, the reasons, the opener and what the model calls cost | contracts |
 | `cli.py` | The `lead-radar` command; parses and calls | everything |
 | `evaluation.py` | The eval: cases, run on saved sites, score, Wilson interval, report | service, wiring |
 | `airtable.py`, `n8n.py` | Setup: the Airtable table, and n8n's credentials and filled workflows | config |
 | `profiles/*.yaml` | A domain: who the agency is, the ideal customer, map tags, pitches, scoring | |
 
-`tests/test_boundaries.py` enforces the two rules that keep it modular: `contracts`, `signals`
-and `qualify` load no I/O library (no httpx, openai, sqlite3, FastAPI), and the adapters
-(`website`, `llm`, `store`) import no other adapter, no service and no wiring.
+`tests/test_boundaries.py` enforces the two rules that keep it modular: `contracts`,
+`signals`, `qualify`, `review` and `osm` load no I/O library (no httpx, openai, sqlite3,
+FastAPI, pyosmium), and the adapters (`website`, `llm`, `store`, `osm_extract`) import no other
+adapter, no service and no wiring.
+
+## Finding the firms
+
+1. **The map file** (`osm_extract.MapFile`): a copy of Geofabrik's Ukraine extract (842 MB,
+   rebuilt daily) in `LEAD_RADAR_MAP_DIR`. A copy is used for up to
+   `LEAD_RADAR_MAP_MAX_AGE_DAYS` (7); the next search after that downloads it again. A
+   download goes to a temporary file, must match the `.md5` file published beside it (the sum
+   from before or after the download, since Geofabrik rebuilds the file once a day), must be
+   readable by pyosmium, and only then replaces the copy. When a refresh fails, the old copy
+   is used and a warning logged; with no copy at all, the search fails and says why.
+2. **The scan** (`osm_extract.scan_area`): five passes over the file, each filtered in C++:
+   relations (the area's boundary, and firms mapped as relations), ways with the profile's
+   tags, the outline's ways by id, nodes with the tags, and the locations of the nodes those
+   ways need. Python sees only those objects, and the passes share four reading threads. On
+   a synthetic file of 22 million objects (74 MB) the scan took 2.6 s on two cores, and the
+   whole process peaked at 111 MB; Ukraine's file is about ten times that size.
+3. **The area** (`osm.build_area`): the boundary relation's outer and inner ways joined end to
+   end into closed rings. A way missing from the file, or a gap, is an error that names the
+   relation. A point is inside by the even-odd rule over all rings, so a hole needs no role.
+   On 98 real multipolygons from a Helsinki extract, this agreed with shapely on all 173,166
+   point checks.
+4. **Candidates** (`osm.firms`): an object counts when it has one of the profile's tags, a name
+   (`name`, `name:uk` or `name:en`) and a website (`website` or `contact:website`). The first
+   value of a `;` list is used, values are cut to the candidate's limits, and the list is
+   sorted by map id, so n8n's weekly cursor points at the same place each time.
+5. **Saved scans**: each scan is saved in `scans/` beside the map file, named by the copy, the
+   area and the profile's tags. The next search on the same copy reads it instead of the
+   file; a new copy drops the old scans.
 
 ## One firm, end to end
 
@@ -78,6 +112,7 @@ and `qualify` load no I/O library (no httpx, openai, sqlite3, FastAPI), and the 
 | What | Where |
 |---|---|
 | Firms checked, recheck dates, do-not-contact list, model call traces | SQLite, `LEAD_RADAR_DB_PATH` (a Docker volume) |
+| The map file and the saved scans | `LEAD_RADAR_MAP_DIR` (in Docker `/data/map`, on the same volume) |
 | Qualified leads, and the stage a person gives them | Airtable |
 | Workflows, credentials (encrypted with `N8N_ENCRYPTION_KEY`), executions | n8n's volume |
 | Eval reports | `data/evals/` |
@@ -99,7 +134,8 @@ What can go wrong, and what was decided:
 | A huge page or a slow site stalls a run | 1.5 MB per page, 10 s per request, 90 s per firm, 4 firms at a time, 512 KB request bodies |
 | Personal data is collected without need | Company-level data only: role mailboxes, business phones, no names. Each lead keeps its source link and check date. `dnc add` blocks a site and deletes what was stored. Nothing is sent to a firm automatically |
 | Secrets leak | `.env` is git-ignored; n8n credentials are imported from a temporary file that the setup deletes; tokens are never logged |
-| Overpass or a site is overloaded by us | A weekly run, one Overpass query, robots.txt honoured, an identifying User-Agent, at most 4 requests per site |
+| A source is overloaded by us, or used against its terms | The map comes from Geofabrik's free downloads, at most once a week; no query server is asked (see docs/DECISIONS.md on Overpass). Websites: robots.txt honoured, an identifying User-Agent, at most 4 requests per site |
+| A broken or swapped map download | https only; the file must match the `.md5` published beside it and be readable by pyosmium before it replaces the copy; at most 4 GB; a failed refresh keeps the old copy |
 
 ## Decisions
 
@@ -111,6 +147,9 @@ The reasoning behind the main choices, with the alternatives, is in
 - **Another domain**: a new file in `src/lead_radar/profiles/` (who, ideal customer, map tags,
   pitches, scoring), then set `profile` in the workflow's Config node. `recruiting-agency.yaml`
   is a second domain built this way.
+- **Another city**: `area_relation_id` in the workflow's Config node, the number in
+  `openstreetmap.org/relation/<id>` (Kyiv 421866, Lviv 2032280). A city outside Ukraine also
+  needs `LEAD_RADAR_MAP_URL`: the Geofabrik extract that contains it.
 - **Another lead source** (a CSV upload, a job board with an API that allows it): a branch in
   n8n that maps its records to the candidate shape (`contracts.Candidate`) and posts them to
   `/api/v1/qualify`. The service does not change.

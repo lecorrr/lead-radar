@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.2.0 (2026-12-06)
+
+The firms now come from a map file instead of an Overpass server. The second live run stopped
+at the map lookup: overpass-api.de was full, and its policy rules out commercial use in nearly
+all cases. The third stopped there too: private.coffee's server, which allows this use,
+answered with something that was not JSON, and its data is months behind.
+
+- The service downloads Geofabrik's extract of Ukraine (842 MB, rebuilt daily) at most once a
+  week, checks it against the `.md5` published beside it, and keeps the old copy when a
+  refresh fails. It finds the area's boundary and the firms inside it with pyosmium, in five
+  filtered passes, and saves each scan, so a second search on the same copy is instant.
+- New route `POST /api/v1/firms` (profile and area in, candidates out, with the date of the
+  map data) and new command `lead-radar firms --area <relation id>`, whose `--json` output is
+  the input of `qualify`.
+- n8n: *Find firms (lead-radar)* calls the service; the *Get profile*, *Overpass query* and
+  *Find firms (OpenStreetMap)* nodes and the `overpass_url` field are gone. Mapping map
+  objects to candidates moved from a Code node into `osm.py`, with its tests. The digest says
+  how many of the area's firms a run took and how old the map data is.
+- New settings `LEAD_RADAR_MAP_URL`, `LEAD_RADAR_MAP_DIR` and `LEAD_RADAR_MAP_MAX_AGE_DAYS`;
+  `lead-radar doctor` shows the copy of the map on disk.
+- `lead-radar review` before any run says to run the workflow first, on stderr.
+- README: *Execute* is the button's name in n8n 2.x.
+
+Upgrading: load the workflows again (`make n8n-setup`), because the *Lead radar* workflow
+changed.
+
 ## 0.1.3 (2026-12-06)
 
 From the first live run (37 firms in Kyiv):

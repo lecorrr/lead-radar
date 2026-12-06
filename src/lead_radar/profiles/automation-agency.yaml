@@ -13,7 +13,8 @@ ideal_customer: >-
   and client requests: invoices, contracts, declarations, reports, applications. Not a one-person
   practice, not a branch of a national chain, and not a company that itself sells software,
   automation or AI.
-# What n8n searches OpenStreetMap for (a website is required), with a label for people.
+# The map tags of the firms to look for in the OpenStreetMap extract (a website is required),
+# each with a label for people.
 osm:
   - {tag: office=accountant, label: accounting or audit firm}
   - {tag: office=tax_advisor, label: tax advisor}

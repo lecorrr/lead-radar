@@ -17,9 +17,17 @@ from pydantic import BaseModel
 
 from lead_radar import __version__
 from lead_radar.config import ConfigError, Settings
-from lead_radar.contracts import OsmTag, QualifyRequest, QualifyResponse
+from lead_radar.contracts import (
+    FirmsRequest,
+    FirmsResponse,
+    OsmTag,
+    QualifyRequest,
+    QualifyResponse,
+)
+from lead_radar.osm import AreaError
+from lead_radar.osm_extract import FirmFinder, MapError
 from lead_radar.service import Qualifier, UnknownProfileError
-from lead_radar.wiring import open_qualifier
+from lead_radar.wiring import open_firm_finder, open_qualifier
 
 log = logging.getLogger(__name__)
 
@@ -27,10 +35,11 @@ MAX_BODY_BYTES = 512 * 1024
 MIN_TOKEN_LENGTH = 32
 
 QualifierFactory = Callable[[Settings], AbstractAsyncContextManager[Qualifier]]
+FinderFactory = Callable[[Settings], AbstractAsyncContextManager[FirmFinder]]
 
 
 class ProfileSummary(BaseModel):
-    """What n8n needs to search the map for a profile."""
+    """A profile's name and label, and the map tags its firms carry."""
 
     name: str
     label: str
@@ -65,6 +74,11 @@ def _qualifier(request: Request) -> Qualifier:
     return qualifier
 
 
+def _finder(request: Request) -> FirmFinder:
+    finder: FirmFinder = request.app.state.finder
+    return finder
+
+
 open_routes = APIRouter()
 routes = APIRouter(prefix="/api/v1", dependencies=[Depends(_authorized)])
 
@@ -81,6 +95,21 @@ async def profile(name: str, request: Request) -> ProfileSummary:
     except UnknownProfileError as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from None
     return ProfileSummary(name=found.name, label=found.label, osm=list(found.osm))
+
+
+@routes.post("/firms")
+async def find_firms(body: FirmsRequest, request: Request) -> FirmsResponse:
+    """The firms of a profile in an area, from the map file. The first search downloads the
+    file (about 850 MB for Ukraine) and can take minutes; later ones reuse it."""
+    try:
+        found = _qualifier(request).profile(body.profile)
+        return await _finder(request).find(found, body.area_relation_id, body.area_label)
+    except UnknownProfileError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from None
+    except AreaError as error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from None
+    except MapError as error:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(error)) from None
 
 
 @routes.post("/qualify")
@@ -111,7 +140,11 @@ async def _limit_and_trace(
     return response
 
 
-def create_app(settings: Settings, factory: QualifierFactory = open_qualifier) -> FastAPI:
+def create_app(
+    settings: Settings,
+    factory: QualifierFactory = open_qualifier,
+    finder_factory: FinderFactory = open_firm_finder,
+) -> FastAPI:
     token = settings.api_token.get_secret_value() if settings.api_token else ""
     if len(token) < MIN_TOKEN_LENGTH:
         raise ConfigError(
@@ -121,8 +154,9 @@ def create_app(settings: Settings, factory: QualifierFactory = open_qualifier) -
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        async with factory(settings) as qualifier:
+        async with factory(settings) as qualifier, finder_factory(settings) as finder:
             app.state.qualifier = qualifier
+            app.state.finder = finder
             yield
 
     app = FastAPI(title="lead-radar", version=__version__, lifespan=lifespan, docs_url=None)

@@ -21,11 +21,38 @@ code: `recruiting-agency.yaml` is the second domain, with a careers page as a re
 
 ## 2. Where the firms come from: OpenStreetMap
 
-**Chosen:** the Overpass API over OpenStreetMap, filtered by the profile's `office=*` tags and
-by having a website.
+**Chosen:** OpenStreetMap, read from Geofabrik's daily extract of Ukraine (842 MB), which the
+service downloads at most once a week and filters itself: the profile's `office=*` tags, a
+website, and inside the area's boundary.
 
 **Why:** it is open data that may be used commercially with attribution, it carries websites,
-phones and addresses, and it costs nothing within fair use.
+phones and addresses, and it costs nothing. Reading a file needs no one else's server at run
+time, so a run, or a demo, cannot fail because a query server is busy.
+
+**How it got here: Overpass first.** The first version asked an Overpass server, the usual way
+to query OpenStreetMap, from n8n. The first live run worked; the next two showed why that
+cannot carry a weekly job in late 2026:
+
+- The main server, overpass-api.de, is for the OpenStreetMap community: manual queries and
+  scripts that check the map. Its policy says use in commercial apps is against it in nearly
+  all cases, and finding clients for an agency is commercial. It is also overloaded: it often
+  answers 502 "at capacity", and its error page sends automated users to their own instance.
+  The second run stopped there, three tries in ten seconds.
+- private.coffee's server allows any project, but its data is months behind (reports from
+  October and November 2026 put it in May), it is slow, and the third run got three answers
+  that were not JSON.
+
+**Considered, then:**
+
+| Option | Why not |
+|---|---|
+| Our own Overpass server in Docker | a long first build and gigabytes of database, kept running for one query a week |
+| A paid Overpass server with a free tier (Overpass.ch, MapLark) | a sign-up and a key for everyone who runs the project, and still someone else's server at run time |
+| Staying on private.coffee with retries | months-old data, and runs that keep failing |
+| osmium-tool, the command line program | the same work with a system package to install; pyosmium comes with the Python lock file |
+
+**Trade-off:** the first search downloads 842 MB and the copy is up to a week old (the file
+itself is a day old when downloaded). Geofabrik asks for reasonable use; once a week is.
 
 **Rejected, after reading their terms:**
 
@@ -44,13 +71,17 @@ the same candidate shape; the service does not change.
 
 ## 3. n8n does the plumbing, Python does the judging
 
-**Chosen:** n8n schedules the run, queries the map, writes Airtable and sends Telegram. A
-FastAPI service reads websites, calls the model and decides.
+**Chosen:** n8n schedules the run, asks the service for the area's firms, sends them to be
+judged in batches, writes Airtable and sends Telegram. A FastAPI service reads the map file
+and the websites, calls the model and decides.
 
 **Why:** the parts that talk to other systems are where n8n is strongest and easiest to see
 and change: a new source or a different CRM is a node. The judgement (the prompt, the checks
 on the answer, the scoring, the do-not-contact list, the traces) needs tests and an eval, which
 is far easier in Python. The two meet in one small, typed API.
+
+Reading the map moved into the service when Overpass gave way to a map file: an 842 MB file
+needs a library, a cache and tests, which a Code node cannot give.
 
 **Considered:** everything in n8n (the checks would live in Code nodes, hard to test and
 version); everything in Python (loses n8n's visual runs, retries and integrations).

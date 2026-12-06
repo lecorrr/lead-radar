@@ -18,18 +18,27 @@ from lead_radar.config import (
     PROJECT_ROOT,
     ConfigError,
     Settings,
+    load_profiles,
     load_settings,
     make_env,
     read_environment,
 )
-from lead_radar.contracts import Candidate, QualifyRequest, QualifyResponse
+from lead_radar.contracts import (
+    Candidate,
+    FirmsResponse,
+    Profile,
+    QualifyRequest,
+    QualifyResponse,
+)
 from lead_radar.evaluation import CASES_FILE, format_report, load_cases, run_eval, save_report
 from lead_radar.n8n import write_setup_files
+from lead_radar.osm import AreaError
+from lead_radar.osm_extract import MapError
 from lead_radar.qualify import WebsiteError, parse_website
 from lead_radar.review import format_review
 from lead_radar.signals import site_key
 from lead_radar.store import SqliteStore
-from lead_radar.wiring import doctor, open_qualifier
+from lead_radar.wiring import doctor, open_firm_finder, open_qualifier
 
 MODELS = ("openai", "ollama", "baseline")
 
@@ -39,7 +48,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     handler: Callable[[argparse.Namespace], int] = args.handler
     try:
         return handler(args)
-    except (ConfigError, AirtableError, WebsiteError) as error:
+    except (ConfigError, AirtableError, WebsiteError, MapError, AreaError) as error:
         print(f"lead-radar: {error}", file=sys.stderr)
         return 2
 
@@ -53,6 +62,20 @@ def _parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=_port, default=8000)
     serve.set_defaults(handler=_serve)
+
+    firms = commands.add_parser(
+        "firms", help="the firms of a profile in an area, from the map file, no n8n"
+    )
+    firms.add_argument(
+        "--area", type=_positive, required=True,
+        help="the OpenStreetMap relation id of the area: 421866 is Kyiv, 2032280 is Lviv",
+    )  # fmt: skip
+    firms.add_argument("--label", help="the city of firms that have none on the map")
+    firms.add_argument("--profile", default="automation-agency")
+    firms.add_argument(
+        "--json", action="store_true", help="print the firms as JSON, the input of `qualify`"
+    )
+    firms.set_defaults(handler=_firms)
 
     qualify = commands.add_parser("qualify", help="qualify candidates from a JSON file, no n8n")
     qualify.add_argument("--input", type=Path, required=True, help="a JSON list of candidates")
@@ -147,6 +170,39 @@ def _serve(args: argparse.Namespace) -> int:
     logging.getLogger(__name__).info("lead-radar %s starting", __version__)
     uvicorn.run(create_app(settings), host=args.host, port=args.port, log_level="warning")
     return 0
+
+
+def _firms(args: argparse.Namespace) -> int:
+    settings = _settings()
+    profiles = load_profiles(settings.profiles_dir)
+    if args.profile not in profiles:
+        raise ConfigError(f"no profile named {args.profile!r}; there are {', '.join(profiles)}")
+    response = asyncio.run(_find_firms(settings, profiles[args.profile], args.area, args.label))
+    if args.json:
+        rows = [c.model_dump(mode="json", exclude_none=True) for c in response.candidates]
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    print(_format_firms(response))
+    return 0
+
+
+async def _find_firms(
+    settings: Settings, profile: Profile, relation_id: int, label: str | None
+) -> FirmsResponse:
+    async with open_firm_finder(settings) as finder:
+        return await finder.find(profile, relation_id, label)
+
+
+def _format_firms(response: FirmsResponse) -> str:
+    area = response.area_name or "the area"
+    data = response.map.data_time
+    when = f"map data of {data:%Y-%m-%d %H:%M} UTC" if data else "map data of an unknown date"
+    lines = [
+        f"{len(response.candidates)} firms in {area} (relation {response.area_relation_id}), "
+        f"{when}, downloaded {response.map.downloaded_at:%Y-%m-%d}"
+    ]
+    lines += [f"{firm.category:22} {firm.name} | {firm.website}" for firm in response.candidates]
+    return "\n".join(lines)
 
 
 def _qualify(args: argparse.Namespace) -> int:
@@ -246,7 +302,11 @@ def _review(args: argparse.Namespace) -> int:
     finally:
         store.close()
     if review is None:
-        print(f"no checked firms for {args.run_id or 'any run'} in {settings.db_path}")
+        if args.run_id:
+            problem = f"run {args.run_id} checked no firms"
+        else:
+            problem = "no firm has been checked yet: run the Lead radar workflow in n8n first"
+        print(f"lead-radar: {problem} ({settings.db_path})", file=sys.stderr)
         return 1
     print(format_review(review))
     return 0

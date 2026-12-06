@@ -11,9 +11,11 @@ from pathlib import Path
 import pytest
 
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "lead_radar"
-LOGIC = ("contracts", "signals", "qualify", "review")
-ADAPTERS = ("website", "llm", "store")
-IO_LIBRARIES = {"httpx", "openai", "sqlite3", "fastapi", "uvicorn", "starlette", "socket"}
+LOGIC = ("contracts", "signals", "qualify", "review", "osm")
+ADAPTERS = ("website", "llm", "store", "osm_extract")
+IO_LIBRARIES = {
+    "httpx", "openai", "sqlite3", "fastapi", "uvicorn", "starlette", "socket", "osmium"
+}  # fmt: skip
 
 
 def imports_of(module: str) -> set[str]:

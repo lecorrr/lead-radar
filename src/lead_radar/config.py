@@ -12,7 +12,7 @@ from typing import Literal
 import yaml
 from dotenv import dotenv_values
 from openai.types.shared import ReasoningEffort
-from pydantic import Field, SecretStr, ValidationError
+from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from lead_radar.contracts import Profile
@@ -59,7 +59,19 @@ class Settings(BaseSettings):
     page_timeout_s: float = Field(default=10.0, gt=0, le=60)
     max_pages: int = Field(default=3, ge=1, le=5)
     max_page_bytes: int = Field(default=1_500_000, ge=10_000, le=10_000_000)
+    # The OpenStreetMap extract the firms are read from. Geofabrik publishes a .md5 file beside
+    # each one, and the download is checked against it.
+    map_url: str = "https://download.geofabrik.de/europe/ukraine-latest.osm.pbf"
+    map_dir: Path = PROJECT_ROOT / "data" / "map"
+    map_max_age_days: int = Field(default=7, ge=1, le=90)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    @field_validator("map_url")
+    @classmethod
+    def _an_https_pbf(cls, value: str) -> str:
+        if not value.startswith("https://") or not value.endswith(".osm.pbf"):
+            raise ValueError("must be an https:// address of an .osm.pbf file")
+        return value
 
 
 def unknown_setting_names(names: Iterable[str]) -> list[str]:

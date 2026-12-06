@@ -27,7 +27,8 @@ COPY --from=build /app/.venv /app/.venv
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    LEAD_RADAR_DB_PATH=/data/lead-radar.sqlite3
+    LEAD_RADAR_DB_PATH=/data/lead-radar.sqlite3 \
+    LEAD_RADAR_MAP_DIR=/data/map
 USER 10001:10001
 EXPOSE 8000
 VOLUME ["/data"]

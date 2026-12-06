@@ -46,10 +46,20 @@ const CONFIG = {
   airtable_table: 'Leads',
   digest_top: 2,
 };
-const TAGS = ['office=accountant', 'office=lawyer'];
+function firm(id) {
+  return {
+    source: 'osm', source_id: `node/${id}`, name: `F${id}`, category: 'office=accountant',
+    website: `f${id}.ua`, source_url: `https://www.openstreetmap.org/node/${id}`,
+  };
+}
 
-function element(id, tags, type = 'node') {
-  return { type, id, tags };
+// The service's answer to POST /api/v1/firms.
+function found(candidates, dataTime = '2026-12-05T21:20:00Z') {
+  return {
+    profile: 'automation-agency', area_relation_id: 421866, area_name: 'Київ',
+    map: { url: 'https://download.geofabrik.de/europe/ukraine-latest.osm.pbf', downloaded_at: '2026-12-06T10:00:00Z', data_time: dataTime },
+    candidates,
+  };
 }
 
 function lead(overrides = {}) {
@@ -74,85 +84,39 @@ function lead(overrides = {}) {
   };
 }
 
-// --- Overpass query ---------------------------------------------------------------------
-
-test('the Overpass query looks for every profile tag with a website, in the area', () => {
-  const [out] = run(codeOf(main, 'Overpass query'), {
-    input: [{ osm: TAGS.map((tag) => ({ tag, label: tag })) }],
-    nodes: { Config: [CONFIG] },
-  });
-  assert.match(out.json.query, /area\(id:3600421866\)->\.city;/);
-  assert.match(out.json.query, /nwr\["office"="accountant"\]\["website"\]\(area\.city\);/);
-  assert.match(out.json.query, /nwr\["office"="lawyer"\]\["contact:website"\]\(area\.city\);/);
-  assert.match(out.json.query, /^\[out:json\]\[timeout:90\];/);
-  assert.deepEqual(out.json.tags, TAGS);
-});
-
-test('the Overpass query refuses a bad area or bad tags', () => {
-  const js = codeOf(main, 'Overpass query');
-  assert.throws(() => run(js, { input: [{ osm: [{ tag: 'office=accountant' }] }], nodes: { Config: [{ ...CONFIG, area_relation_id: 'Kyiv' }] } }), /relation id/);
-  assert.throws(() => run(js, { input: [{ osm: [{ tag: 'office"]; out;' }] }], nodes: { Config: [CONFIG] } }), /no usable map tags/);
-});
-
 // --- Firms to batches -------------------------------------------------------------------
 
-function batches(elements, { config = CONFIG, staticData = {} } = {}) {
+function batches(candidates, { config = CONFIG, staticData = {} } = {}) {
   return run(codeOf(main, 'Firms to batches'), {
-    input: [{ elements }],
-    nodes: { Config: [config], 'Overpass query': [{ tags: TAGS }] },
+    input: [found(candidates)],
+    nodes: { Config: [config] },
     staticData,
   });
 }
 
-test('map elements become candidates in the service shape', () => {
-  const out = batches([
-    element(2, { name: 'Аудит Плюс', office: 'accountant', website: 'auditplus.com.ua; https://old.ua', phone: '+380441234567', 'addr:street': 'Хрещатик', 'addr:housenumber': '10' }),
-    element(1, { 'name:uk': 'ЮК Лекс', office: 'lawyer', 'contact:website': 'https://lex.ua', brand: 'Лекс', 'addr:city': 'Бровари' }, 'way'),
-  ]);
-  const [firstFirm, secondFirm] = out[0].json.candidates;
-  assert.deepEqual(firstFirm, {
-    source: 'osm', source_id: 'node/2', name: 'Аудит Плюс', category: 'office=accountant',
-    website: 'auditplus.com.ua', phone: '+380441234567', email: null, address: 'Хрещатик, 10',
-    city: 'Київ', brand: null, source_url: 'https://www.openstreetmap.org/node/2',
-  });
-  assert.equal(secondFirm.source_id, 'way/1');
-  assert.equal(secondFirm.city, 'Бровари');
-  assert.equal(secondFirm.brand, 'Лекс');
-  assert.equal(out[0].json.run_id, 'n8n-42');
-  assert.equal(out[0].json.profile, 'automation-agency');
-});
-
-test('elements without a name, a website or a profile category are left out, duplicates once', () => {
-  const out = batches([
-    element(1, { office: 'accountant', website: 'a.ua' }),
-    element(2, { name: 'B', office: 'accountant' }),
-    element(3, { name: 'C', office: 'dentist', website: 'c.ua' }),
-    element(4, { name: 'D', office: 'accountant', website: 'd.ua' }),
-    element(4, { name: 'D', office: 'accountant', website: 'd.ua' }),
-  ]);
-  assert.deepEqual(out.flatMap((item) => item.json.candidates).map((c) => c.source_id), ['node/4']);
-});
-
-test('firms go out in batches of batch_size, the next max_firms each run', () => {
-  const elements = [1, 2, 3, 4, 5].map((id) => element(id, { name: `F${id}`, office: 'accountant', website: `f${id}.ua` }));
+test('firms go out unchanged in batches of batch_size, the next max_firms each run', () => {
+  const firms = [1, 2, 3, 4, 5].map(firm);
   const staticData = {};
   const config = { ...CONFIG, max_firms: 3, batch_size: 2 };
   const ids = (out) => out.flatMap((item) => item.json.candidates.map((c) => c.source_id));
-  const first = batches(elements, { config, staticData });
+  const first = batches(firms, { config, staticData });
   assert.deepEqual(first.map((item) => item.json.candidates.length), [2, 1]);
+  assert.deepEqual(first[0].json.candidates[0], firm(1));
   assert.deepEqual(ids(first), ['node/1', 'node/2', 'node/3']);
-  assert.deepEqual(ids(batches(elements, { config, staticData })), ['node/4', 'node/5', 'node/1']);
+  assert.equal(first[0].json.run_id, 'n8n-42');
+  assert.equal(first[0].json.profile, 'automation-agency');
+  assert.deepEqual(ids(batches(firms, { config, staticData })), ['node/4', 'node/5', 'node/1']);
 });
 
-test('no firms still gives one empty batch, and bad settings fail', () => {
+test('no firms still gives one empty batch, and bad settings or answers fail', () => {
   const out = batches([]);
   assert.equal(out.length, 1);
   assert.deepEqual(out[0].json.candidates, []);
   assert.throws(() => batches([], { config: { ...CONFIG, batch_size: 30 } }), /batch_size/);
   assert.throws(() => batches([], { config: { ...CONFIG, max_firms: 0 } }), /max_firms/);
   assert.throws(
-    () => run(codeOf(main, 'Firms to batches'), { input: [{ remark: 'runtime error' }], nodes: { Config: [CONFIG], 'Overpass query': [{ tags: TAGS }] } }),
-    /without an elements list/,
+    () => run(codeOf(main, 'Firms to batches'), { input: [{ detail: 'relation 1 is not in the map file' }], nodes: { Config: [CONFIG] } }),
+    /without a candidates list/,
   );
 });
 
@@ -183,10 +147,14 @@ test('without leads there is one empty item; with leads a base id is required', 
 
 // --- Digest -----------------------------------------------------------------------------
 
-function digest(results, airtableAnswers) {
+function digest(results, airtableAnswers, { onMap = results.length, dataTime } = {}) {
   const [out] = run(codeOf(main, 'Digest'), {
     input: airtableAnswers,
-    nodes: { Config: [CONFIG], 'Qualify (lead-radar)': [{ results }] },
+    nodes: {
+      Config: [CONFIG],
+      'Find firms (lead-radar)': [found([...Array(onMap).keys()].map(firm), dataTime)],
+      'Qualify (lead-radar)': [{ results }],
+    },
   });
   return out.json.text;
 }
@@ -202,7 +170,7 @@ test('the digest counts, sums Airtable answers and lists the best leads, escaped
     ],
     [{ records: [], createdRecords: ['rec1', 'rec2'], updatedRecords: ['rec3'] }],
   );
-  assert.match(text, /Checked 5 firms: 3 qualified \(A 1 · B 1 · C 1\), 1 rejected, 1 skipped\./);
+  assert.match(text, /Checked 5 of 5 firms on the map \(map data of 2026-12-05\): 3 qualified \(A 1 · B 1 · C 1\), 1 rejected, 1 skipped\./);
   assert.match(text, /Airtable: 2 new, 1 updated\./);
   assert.match(text, /1\. Top \(A, 91\)/);
   assert.match(text, /2\. B &amp; &lt;Co&gt; \(B, 72\)/);
@@ -220,8 +188,10 @@ test('the digest counts the websites that did not answer among the rejected', ()
   assert.match(digest([unreachable('website unreachable: a')], [{ records: [] }]), /1 rejected \(1 site did not answer\)/);
 });
 
-test('the digest says when no firm was found', () => {
-  assert.match(digest([], [{ records: [] }]), /No firms with a website were found/);
+test('the digest says when no firm was found, and how many firms on the map a run took', () => {
+  assert.match(digest([], [{ records: [] }]), /No firms with a website were found .*\(map data of 2026-12-05\)/);
+  const some = digest([{ status: 'rejected', reason: 'score 40 is below 60' }], [{ records: [] }], { onMap: 37, dataTime: null });
+  assert.match(some, /Checked 1 of 37 firms on the map \(map data of an unknown date\)/);
 });
 
 // --- notify and errors ------------------------------------------------------------------
@@ -278,6 +248,22 @@ test('failures go to the error workflow, and both senders call the notify workfl
   assert.equal(callers.length, 2);
   for (const caller of callers) assert.equal(caller.parameters.workflowId.value, notify.id);
   assert.equal(notify.settings.errorWorkflow, undefined, 'a failing notify must not call the error workflow that calls it');
+});
+
+test('firms come from lead-radar with the profile and area of Config, and no node calls a map server', () => {
+  const find = main.nodes.find((node) => node.name === 'Find firms (lead-radar)');
+  assert.equal(find.parameters.method, 'POST');
+  assert.match(find.parameters.url, /^=\{\{ \$json\.lead_radar_url \}\}\/api\/v1\/firms$/);
+  for (const field of ['profile', 'area_relation_id', 'area_label']) {
+    assert.match(find.parameters.jsonBody, new RegExp(`${field}: \\$json\\.${field}`), field);
+  }
+  // the first search downloads the map file, so it may take minutes
+  assert.ok(find.parameters.options.timeout >= 10 * 60 * 1000);
+  const config = main.nodes.find((node) => node.name === 'Config').parameters.assignments.assignments;
+  assert.deepEqual(config.filter((field) => /overpass/i.test(field.name)), []);
+  for (const node of main.nodes.filter((candidate) => candidate.type === 'n8n-nodes-base.httpRequest')) {
+    assert.doesNotMatch(JSON.stringify(node.parameters), /overpass/i, node.name);
+  }
 });
 
 test('HTTP nodes that call other systems retry and have timeouts', () => {

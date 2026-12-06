@@ -1,5 +1,5 @@
-"""The one place that chooses implementations: settings in, a ready Qualifier out. Also `doctor`,
-which checks each of those pieces on its own."""
+"""The one place that chooses implementations: settings in, a ready Qualifier and FirmFinder
+out. Also `doctor`, which checks each of those pieces on its own."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import logging
 import sqlite3
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import openai
@@ -16,9 +16,13 @@ from openai import AsyncOpenAI
 from lead_radar.config import ConfigError, ModelKind, Settings, load_profiles
 from lead_radar.contracts import ModelError, describe_error
 from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel
+from lead_radar.osm_extract import FirmFinder, MapError, MapFile
 from lead_radar.service import Model, Qualifier, Store
 from lead_radar.store import SqliteStore, StoreError
 from lead_radar.website import SiteReader, fixture_resolver, fixture_transport, resolve_host
+
+# A map download: 15 s to connect, then no more than a minute without any data.
+MAP_TIMEOUT = httpx.Timeout(60.0, connect=15.0)
 
 log = logging.getLogger(__name__)
 
@@ -106,6 +110,27 @@ async def open_qualifier(
         )
 
 
+def map_file(settings: Settings, http: httpx.Client) -> MapFile:
+    return MapFile(
+        http,
+        url=settings.map_url,
+        directory=settings.map_dir,
+        max_age=timedelta(days=settings.map_max_age_days),
+        clock=utc_now,
+    )
+
+
+@asynccontextmanager
+async def open_firm_finder(settings: Settings) -> AsyncIterator[FirmFinder]:
+    """A FirmFinder with its download client; the client is closed on exit."""
+    with httpx.Client(
+        timeout=MAP_TIMEOUT,
+        follow_redirects=True,
+        headers={"User-Agent": settings.user_agent},
+    ) as http:
+        yield FirmFinder(map_file(settings, http), settings.map_dir / "scans")
+
+
 async def doctor(settings: Settings) -> list[tuple[bool, str]]:
     """Each piece checked on its own: (ok, what was found)."""
     checks: list[tuple[bool, str]] = []
@@ -126,9 +151,24 @@ async def doctor(settings: Settings) -> list[tuple[bool, str]]:
     except (sqlite3.Error, StoreError, OSError) as error:
         checks.append((False, f"database {settings.db_path}: {error}"))
     checks.append(await _check_model(settings))
+    checks.append(_check_map(settings))
     source = settings.web_fixtures or "the internet"
     checks.append((True, f"websites: read from {source}"))
     return checks
+
+
+def _check_map(settings: Settings) -> tuple[bool, str]:
+    """What map file is on disk; nothing is downloaded here."""
+    with httpx.Client() as http:
+        found = map_file(settings, http)
+        try:
+            copy = found.current()
+        except MapError as error:
+            return False, f"map: {error}"
+    if copy is None:
+        return True, f"map: none yet; the first search downloads {settings.map_url}"
+    data = f", data of {copy.data_time:%Y-%m-%d %H:%M} UTC" if copy.data_time else ""
+    return True, f"map: {copy.path}, downloaded {copy.downloaded_at:%Y-%m-%d}{data}"
 
 
 async def _check_model(settings: Settings) -> tuple[bool, str]:

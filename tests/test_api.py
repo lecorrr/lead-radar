@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager
+from datetime import timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -11,10 +13,12 @@ from pydantic import SecretStr
 from lead_radar.config import ConfigError, Settings
 from lead_radar.contracts import QualifyRequest, QualifyResponse
 from lead_radar.llm import BaselineModel
+from lead_radar.osm_extract import FirmFinder, MapFile
 from lead_radar.service import Qualifier
 from lead_radar.store import SqliteStore
 from lead_radar.website import SiteReader, fixture_resolver, fixture_transport
 from tests.conftest import SITES_DIR, Clock
+from tests.maps import AREA_ID, INSIDE, write_map
 
 TOKEN = "t" * 40
 AUTH = {"Authorization": f"Bearer {TOKEN}"}
@@ -32,9 +36,26 @@ class Exploding(Qualifier):
         raise RuntimeError("secret internal detail")
 
 
-def make_client(qualifier_class: type[Qualifier] = Qualifier) -> TestClient:
+MAP_URL = "https://download.example/testland-latest.osm.pbf"
+
+
+def unavailable(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(503)
+
+
+def make_client(qualifier_class: type[Qualifier] = Qualifier, *, map_dir: Path) -> TestClient:
+    """The app with saved websites, the rules baseline, and the map files in `map_dir`; a map
+    server that is down."""
     from lead_radar.api import create_app
     from lead_radar.config import PROFILES_DIR, load_profiles
+
+    @asynccontextmanager
+    async def finder_factory(settings: Settings) -> AsyncIterator[FirmFinder]:
+        with httpx.Client(transport=httpx.MockTransport(unavailable)) as http:
+            found = MapFile(
+                http, url=MAP_URL, directory=map_dir, max_age=timedelta(days=7), clock=Clock()
+            )
+            yield FirmFinder(found, map_dir / "scans")
 
     @asynccontextmanager
     async def factory(settings: Settings) -> AsyncIterator[Qualifier]:
@@ -48,13 +69,15 @@ def make_client(qualifier_class: type[Qualifier] = Qualifier) -> TestClient:
         store.close()
 
     return TestClient(
-        create_app(Settings(api_token=SecretStr(TOKEN)), factory), raise_server_exceptions=False
+        create_app(Settings(api_token=SecretStr(TOKEN)), factory, finder_factory),
+        raise_server_exceptions=False,
     )
 
 
 @pytest.fixture
-def client() -> Iterator[TestClient]:
-    with make_client() as client:
+def client(tmp_path: Path) -> Iterator[TestClient]:
+    write_map(tmp_path / "testland-latest.osm.pbf")
+    with make_client(map_dir=tmp_path) as client:
         yield client
 
 
@@ -69,7 +92,12 @@ def test_health_needs_no_token(client: TestClient) -> None:
     "headers", [{}, {"Authorization": "Bearer wrong"}, {"Authorization": f"Basic {TOKEN}"}]
 )
 @pytest.mark.parametrize(
-    ("method", "path"), [("GET", "/api/v1/profiles/automation-agency"), ("POST", "/api/v1/qualify")]
+    ("method", "path"),
+    [
+        ("GET", "/api/v1/profiles/automation-agency"),
+        ("POST", "/api/v1/qualify"),
+        ("POST", "/api/v1/firms"),
+    ],
 )
 def test_every_api_route_needs_the_token(
     client: TestClient, headers: dict[str, str], method: str, path: str
@@ -82,6 +110,45 @@ def test_every_api_route_needs_the_token(
     )
     assert response.status_code == 401
     assert response.headers["WWW-Authenticate"] == "Bearer"
+
+
+def test_firms_of_an_area_come_from_the_map_file(client: TestClient) -> None:
+    body = {"profile": "automation-agency", "area_relation_id": AREA_ID, "area_label": "Тест"}
+    response = client.post("/api/v1/firms", headers=AUTH, json=body)
+    assert response.status_code == 200
+    data = response.json()
+    assert [firm["source_id"] for firm in data["candidates"]] == list(INSIDE)
+    assert data["candidates"][0]["city"] == "Тест"
+    assert data["area_name"] == "Тестоград"
+    assert data["map"]["data_time"] == "2026-12-05T21:20:00Z"
+
+
+@pytest.mark.parametrize(
+    ("body", "code", "detail"),
+    [
+        ({"profile": "nope", "area_relation_id": AREA_ID}, 404, "no profile named 'nope'"),
+        ({"profile": "automation-agency", "area_relation_id": 5}, 422, "relation 5 is not in"),
+        ({"profile": "automation-agency", "area_relation_id": 0}, 422, "greater than 0"),
+        ({"profile": "automation-agency", "area_relation_id": "Kyiv"}, 422, "valid integer"),
+    ],
+)
+def test_a_firm_search_that_cannot_be_done_says_why(
+    client: TestClient, body: dict[str, object], code: int, detail: str
+) -> None:
+    response = client.post("/api/v1/firms", headers=AUTH, json=body)
+    assert response.status_code == code
+    assert detail in response.text
+
+
+def test_a_map_that_cannot_be_downloaded_is_a_bad_gateway(tmp_path: Path) -> None:
+    with make_client(map_dir=tmp_path) as client:
+        response = client.post(
+            "/api/v1/firms",
+            headers=AUTH,
+            json={"profile": "automation-agency", "area_relation_id": AREA_ID},
+        )
+    assert response.status_code == 502
+    assert "testland-latest.osm.pbf.md5: HTTP 503" in response.json()["detail"]
 
 
 def test_profile_tells_n8n_what_to_search(client: TestClient) -> None:
@@ -137,8 +204,8 @@ def test_a_body_over_the_limit_is_refused(client: TestClient) -> None:
     assert response.status_code == 413
 
 
-def test_an_internal_error_answers_500_without_details() -> None:
-    with make_client(Exploding) as client:
+def test_an_internal_error_answers_500_without_details(tmp_path: Path) -> None:
+    with make_client(Exploding, map_dir=tmp_path) as client:
         response = client.post(
             "/api/v1/qualify",
             headers=AUTH,
