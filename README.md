@@ -23,7 +23,8 @@ The domain is a profile, a YAML file: the same engine finds leads for a recruiti
 - **Lets code find the facts**: role mailboxes such as info@ (a personal address is never kept),
   phones, a contact form, a client portal, a careers page, a chat widget.
 - **Asks a model one question per firm**, held to a JSON schema: does it fit, how well (0 to
-  100), why (with quotes), which service to offer, and an opener in the site's language.
+  100), why (with quotes), which service to offer, and an opener in the site's language:
+  Ukrainian, Russian or English, and English for a site in any other.
 - **Keeps only what checks out.** A reason survives only if its quote is on the site. The pitch
   must be one the profile offers. An opener with a link, an email, a phone number or a price is
   replaced. Code makes the score and the decision: the model's fit, moved only by the firm's
@@ -105,7 +106,7 @@ and the model.
 
 | Field | |
 |---|---|
-| Lead key | the site's domain; the upsert matches on it |
+| Lead key | the site's domain, with the page's path on hosts many firms share (Google Sites, Facebook); the upsert matches on it |
 | Company, Website, Email, Phone, City, Category | role mailboxes and business phones only |
 | Priority, Score | A from 80, B from 70, C from 60 |
 | Pitch, Why, Opener | the service to offer, the reasons with their quotes and page links, a first message |
@@ -232,6 +233,10 @@ the map file (0.2.2) took 40 of Kyiv's 75 firms with a website and checked 37: 1
 Notaries, an online lender, a loan aggregator, a rental platform and a large insurer were
 among those turned down.
 
+Three days later the same 40 firms ran again (0.2.3) on a fresh database, in 38 seconds: 18
+qualified (A 12, B 4, C 2), the first run's 16 among them, and 2 the first run had turned
+down. The model cost $0.0152 for 28 calls, as before.
+
 ## Data and the rules it keeps
 
 - **OpenStreetMap** data is open under the ODbL: use is free with the attribution
@@ -263,6 +268,10 @@ among those turned down.
 - The model's fit for the firms that qualify is mostly 80 or more (68 to 91, median 82, on
   the first map run), so most leads come out A. `priority_a_at` in the profile sets where A
   starts; 85 would have made 5 of those 16 an A.
+- The model's fit moves a little from one call to the next, so a firm near a threshold can
+  land on either side: of the same 40 firms, 2 that the first run turned down qualified on the
+  second, one of them at exactly B 70. A run does not yet mark such borderline firms for a
+  person.
 - Websites on the map go stale: on the first map run in Kyiv, 9 of 37 did not answer (5
   failed name lookups, 2 broken certificates, a server error and a refusal). A site that https
   cannot reach is tried once over plain http; the summary counts the ones that still did not

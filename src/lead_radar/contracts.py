@@ -9,6 +9,7 @@ dataclasses are values inside the service.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -25,6 +26,7 @@ SiteErrorKind = Literal["unreachable", "robots", "blocked", "not_html"]
 
 OSM_TAG_PATTERN = r"^[a-z_:]+=[a-z0-9_:;-]+$"
 ID_PATTERN = r"^[a-z0-9-]{1,40}$"
+LANGUAGE_CODE = r"^[a-z]{2}$"  # ISO 639-1: uk, ru, en
 
 
 class SiteError(Exception):
@@ -195,7 +197,7 @@ class Assessment(BaseModel):
     pains: list[ModelPain] = Field(max_length=3)
     pitch: str = Field(max_length=60)
     opener: str = Field(max_length=1200)
-    language: str = Field(pattern=r"^[a-z]{2}$")
+    language: str = Field(pattern=LANGUAGE_CODE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +329,10 @@ class Profile(_Input):
         if "en" not in self.opener_fallback:
             raise ValueError("opener_fallback needs an 'en' text")
         for language, template in self.opener_fallback.items():
+            if not re.fullmatch(LANGUAGE_CODE, language):
+                raise ValueError(
+                    f"opener_fallback.{language}: use a two-letter language code, like uk"
+                )
             try:
                 template.format(name="Test")
             except (KeyError, IndexError, ValueError) as error:

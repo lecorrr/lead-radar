@@ -91,7 +91,13 @@ adapter, no service and no wiring.
    address, has a non-web port or credentials in it → rejected. On the do-not-contact list →
    skipped. Checked in this run already → the stored answer again (a retried batch). Checked
    less than `recheck_after_days` ago → skipped. A chain branch (`brand` on the map) or a
-   category the profile does not list → rejected.
+   category the profile does not list → rejected. These rejections are stored, so the run's
+   review lists them, and made again on the next run, since the profile and the map change.
+
+   A firm is known by its site key: the website's host without `www.`, and on hosts that many
+   firms share (Google Sites, Facebook, Instagram, Linktree, Telegram) the path that names the
+   firm too, such as `sites.google.com/view/<site>`. Rechecks, the do-not-contact list and the
+   Airtable row all go by the key, so two firms with one key count as one.
 2. **Read the site** (`website.py`): robots.txt as RFC 9309 says (a 4xx means no rules; an
    unreachable robots.txt means do not read). The home page, then up to two pages of the same
    site picked by link text and path: careers first, then about or team, services, contacts.
@@ -108,7 +114,9 @@ adapter, no service and no wiring.
 5. **Checks** (`qualify.py`): each reason must quote the website word for word (4 words or
    more, compared after folding case, quotes and dashes), or it is dropped. The pitch must be
    one the profile offers. An opener with a link, an email, a phone number, a price or more
-   than 400 characters is replaced with the profile's stock text. Each of these is a flag.
+   than 400 characters is replaced with the profile's stock text in the site's language. Each
+   of these is a flag. The profile's stock texts (`opener_fallback`: uk, ru, en) are also the
+   languages the prompt lets an opener use; a site in another language gets English.
 6. **Decision** (code, not the model): score = the model's fit + the profile's adjustment for
    the firm's size − a penalty when there is no way to contact it. The careers page and the
    client portal are in the model's prompt, so the score does not add them again. Qualified

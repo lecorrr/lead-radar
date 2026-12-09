@@ -10,7 +10,7 @@ import codecs
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from bs4 import BeautifulSoup, Tag
 
@@ -32,6 +32,15 @@ _SPACES = re.compile(r"[^\S\n]+")
 _EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}")
 _META_CHARSET = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?([A-Za-z0-9_-]+)""", re.IGNORECASE)
 _HEADER_CHARSET = re.compile(r"charset\s*=\s*[\"']?([A-Za-z0-9_-]+)", re.IGNORECASE)
+# Hosts where many firms each have a page, so the path names the firm: how many leading path
+# segments do. A Kyiv notary's website on the map was sites.google.com/view/<site>.
+_SHARED_HOSTS = {
+    "sites.google.com": 2,
+    "facebook.com": 1,
+    "instagram.com": 1,
+    "linktr.ee": 1,
+    "t.me": 1,
+}
 # The tags qualify.build_messages wraps website text in; "<" becomes "‹" so a page can't fake them.
 _PROMPT_DELIMITER = re.compile(r"<(/?)(page|website)\b", re.IGNORECASE)
 _SKIPPED_FILES = (
@@ -249,8 +258,25 @@ def page_text(view: PageView, limit: int = TEXT_LIMIT_PER_PAGE) -> PageText:
 
 
 def site_key(url: str) -> str:
-    host = (urlsplit(url).hostname or "").lower().rstrip(".")
-    return host.removeprefix("www.")
+    """Whose website this is: the host without "www.", and on a host that many firms share, the
+    path that names the firm too (sites.google.com/view/<site>, facebook.com/<page>).
+
+    The key decides which firms count as the same one: a recheck, the do-not-contact list and
+    the Airtable row all go by it.
+    """
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower().rstrip(".").removeprefix("www.")
+    if host.endswith(".facebook.com"):  # m., web., business. and the language subdomains
+        host = "facebook.com"
+    depth = _SHARED_HOSTS.get(host)
+    if depth is None:
+        return host
+    segments = [segment for segment in parts.path.lower().split("/") if segment][:depth]
+    if segments == ["profile.php"]:  # a Facebook page without a name: its id is in the query
+        page_id = parse_qs(parts.query).get("id", [""])[0]
+        if page_id:
+            segments = [f"profile.php?id={page_id}"]
+    return "/".join([host, *segments])
 
 
 def pick_extra_pages(home: PageView, key: str, limit: int) -> list[str]:

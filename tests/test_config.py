@@ -30,8 +30,11 @@ def write_profile(tmp_path: Path, **changes: object) -> Path:
     return path
 
 
-def test_the_shipped_profiles_load() -> None:
-    assert set(load_profiles(PROFILES_DIR)) == {"automation-agency", "recruiting-agency"}
+def test_the_shipped_profiles_load_with_openers_in_ukrainian_russian_and_english() -> None:
+    profiles = load_profiles(PROFILES_DIR)
+    assert set(profiles) == {"automation-agency", "recruiting-agency"}
+    for profile in profiles.values():
+        assert list(profile.opener_fallback) == ["uk", "ru", "en"], profile.name
 
 
 @pytest.mark.parametrize(
@@ -52,6 +55,7 @@ def test_the_shipped_profiles_load() -> None:
         ),
         ({"opener_fallback": {"uk": "Привіт {firm}"}}, "needs an 'en' text"),
         ({"opener_fallback": {"en": "Hello {firm}"}}, "only the {name} placeholder"),
+        ({"opener_fallback": {"en": "Hello", "ukr": "Привіт"}}, "a two-letter language code"),
         (
             {
                 "osm": [

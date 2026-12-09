@@ -43,6 +43,9 @@ opener_fallback:
   uk: >-
     Добрий день! Бачимо, що {name} зараз розширює команду. Ми допомагаємо закривати такі вакансії
     швидше: знаходимо й перевіряємо кандидатів. Чи доречно буде коротко поговорити?
+  ru: >-
+    Добрый день! Видим, что {name} сейчас расширяет команду. Мы помогаем закрывать такие
+    вакансии быстрее: находим и проверяем кандидатов. Уместно ли будет коротко поговорить?
   en: >-
     Hello! We see that {name} is growing its team. We help fill roles like these faster by
     finding and screening candidates. Would a short call be useful?

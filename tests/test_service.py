@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 from datetime import timedelta
+from pathlib import Path
 
+import httpx
 import pytest
 
 from lead_radar.contracts import (
@@ -16,7 +19,7 @@ from lead_radar.contracts import (
 from lead_radar.llm import BaselineModel
 from lead_radar.service import UnknownProfileError
 from lead_radar.store import SqliteStore
-from lead_radar.website import SiteReader
+from lead_radar.website import SiteReader, fixture_resolver, fixture_transport
 from tests.conftest import Clock, make_candidate, make_qualifier
 
 GOOD_ANSWER = {
@@ -242,8 +245,12 @@ async def test_a_firm_checked_recently_is_skipped_until_its_recheck_date(
 
 
 async def test_one_site_is_checked_once_per_batch_and_per_run(
-    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+    profiles: dict[str, Profile],
+    reader: SiteReader,
+    store: SqliteStore,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    caplog.set_level(logging.INFO, logger="lead_radar.service")
     qualifier = make_qualifier(profiles, reader, store)
     same_batch = await qualifier.qualify(
         request(
@@ -253,6 +260,9 @@ async def test_one_site_is_checked_once_per_batch_and_per_run(
     )
     assert [r.status for r in same_batch.results] == ["qualified", "skipped"]
     assert same_batch.results[1].reason == "same website as Аудит Плюс in this batch"
+    assert "status=skipped score=None reason=same website as Аудит Плюс in this batch" in (
+        caplog.text
+    )
     next_batch = (await qualifier.qualify(request(make_candidate(source_id="way/3")))).results[0]
     assert next_batch.reason == "same website as a firm already checked in this run"
 
@@ -283,6 +293,63 @@ async def test_early_rejections_do_not_read_the_site(
         ("skipped", "on the do-not-contact list"),
     ]
     assert model.calls == []
+
+
+async def test_early_rejections_are_stored_for_the_review_and_made_again_next_run(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    clock = Clock()
+    qualifier = make_qualifier(profiles, reader, store, clock=clock)
+    candidates = (
+        make_candidate(source_id="n/1", brand="Нова пошта", website="novaposhta.ua"),
+        make_candidate(source_id="n/2", category="office=dentist"),
+        make_candidate(source_id="n/3", website="https://10.0.0.5/"),
+    )
+    await qualifier.qualify(request(*candidates, run_id="week-1"))
+    review = store.run_review("week-1")
+    assert review is not None
+    assert sorted(result.reason for result in review.results) == [
+        "office=dentist is not in the profile",
+        "part of a chain (Нова пошта)",
+        "the website address is not usable: the address is an IP address, not a domain name",
+    ]
+    stored = store.find("automation-agency", "novaposhta.ua")
+    assert stored is not None
+    assert stored.recheck_after == clock.now
+    retried = (await qualifier.qualify(request(*candidates, run_id="week-1"))).results
+    assert [result.reason for result in retried] == [result.reason for result in review.results]
+    clock.now += timedelta(days=7)
+    next_week = (await qualifier.qualify(request(*candidates, run_id="week-2"))).results
+    assert [result.status for result in next_week] == ["rejected"] * 3
+
+
+async def test_firms_on_a_shared_host_are_told_apart_by_their_page(
+    profiles: dict[str, Profile], store: SqliteStore, tmp_path: Path
+) -> None:
+    host = tmp_path / "sites.google.com"
+    host.mkdir()
+    for page, title in (("notarius-a", "Нотаріус А"), ("notarius-b", "Нотаріус Б")):
+        html = f"<html lang='uk'><body><h1>{title}</h1><p>Тел. +380441234567</p></body></html>"
+        (host / f"view__{page}.html").write_text(html, encoding="utf-8")
+    async with httpx.AsyncClient(transport=fixture_transport(tmp_path)) as http:
+        reader = SiteReader(http, user_agent="lead-radar-test", resolver=fixture_resolver(tmp_path))
+        results = (
+            await make_qualifier(profiles, reader, store).qualify(
+                request(
+                    make_candidate(
+                        source_id="n/1", website="https://sites.google.com/view/notarius-a"
+                    ),
+                    make_candidate(
+                        source_id="n/2", website="https://sites.google.com/view/notarius-b"
+                    ),
+                )
+            )
+        ).results
+    assert [result.key for result in results] == [
+        "sites.google.com/view/notarius-a",
+        "sites.google.com/view/notarius-b",
+    ]
+    assert all(result.status != "skipped" for result in results)
 
 
 async def test_an_unreadable_site_is_looked_at_again_in_a_week(

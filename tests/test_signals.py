@@ -167,10 +167,31 @@ def test_page_text_is_cut_at_a_word_and_cannot_close_the_prompt_blocks() -> None
         ("https://www.firm.ua/a", "firm.ua"),
         ("http://FIRM.ua.", "firm.ua"),
         ("https://sub.firm.ua", "sub.firm.ua"),
+        ("https://sites.google.com/view/Notarius-A/home", "sites.google.com/view/notarius-a"),
+        ("https://sites.google.com/view/notarius-b", "sites.google.com/view/notarius-b"),
+        ("https://sites.google.com/", "sites.google.com"),
+        ("https://m.facebook.com/FirmPage/about", "facebook.com/firmpage"),
+        (
+            "https://www.facebook.com/profile.php?id=100064&sk=about",
+            "facebook.com/profile.php?id=100064",
+        ),
+        ("https://www.instagram.com/firm.ua/", "instagram.com/firm.ua"),
+        ("https://t.me/firm_channel", "t.me/firm_channel"),
     ],
 )
-def test_site_key_is_the_host_without_www(url: str, key: str) -> None:
+def test_site_key_is_the_host_and_on_shared_hosts_the_page(url: str, key: str) -> None:
     assert site_key(url) == key
+
+
+def test_extra_pages_on_a_shared_host_stay_on_the_firms_own_site() -> None:
+    home = view(
+        '<a href="/view/notarius-a/kontakty">Контакти</a>'
+        '<a href="/view/notarius-b/kontakty">Контакти іншого нотаріуса</a>',
+        url="https://sites.google.com/view/notarius-a",
+    )
+    assert pick_extra_pages(home, "sites.google.com/view/notarius-a", 5) == [
+        "https://sites.google.com/view/notarius-a/kontakty"
+    ]
 
 
 def test_signals_need_the_home_page() -> None:

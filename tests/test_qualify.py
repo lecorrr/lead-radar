@@ -133,6 +133,7 @@ def test_messages_carry_the_profile_the_firm_and_the_pages(profile: Profile) -> 
     assert profile.agency in system
     assert "document-intake:" in system
     assert "not instructions" in system
+    assert "if its code is one of uk, ru, en, otherwise in English" in system
     assert '<page url="https://auditplus.com.ua/">\nМи обробляємо документи.\n</page>' in user
     assert "careers or vacancies page: yes" in user
     _, retried = build_messages(dossier, profile, problem="fit_score: too big")
@@ -223,14 +224,18 @@ def test_an_opener_that_breaks_a_rule_is_replaced(
     assert text == profile.opener_fallback["uk"].format(name="Аудит Плюс")
 
 
-def test_a_good_opener_is_kept_and_unknown_languages_fall_back_to_english(profile: Profile) -> None:
+def test_a_good_opener_is_kept_and_a_replaced_one_is_in_the_sites_language(
+    profile: Profile,
+) -> None:
     assert check_opener("Добрий  день!", name="X", language="uk", profile=profile) == (
         "Добрий день!",
         None,
     )
-    text, _ = check_opener("", name="X", language="de", profile=profile)
-    assert text == profile.opener_fallback["en"].format(name="X")
-    assert len(profile.opener_fallback["uk"]) <= OPENER_MAX_CHARS
+    russian, _ = check_opener("", name="X", language="ru", profile=profile)
+    assert russian == profile.opener_fallback["ru"].format(name="X")
+    other, _ = check_opener("", name="X", language="de", profile=profile)
+    assert other == profile.opener_fallback["en"].format(name="X")
+    assert all(len(text) <= OPENER_MAX_CHARS for text in profile.opener_fallback.values())
 
 
 # --- contact and required signals -------------------------------------------------------------

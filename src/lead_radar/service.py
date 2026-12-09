@@ -191,12 +191,7 @@ class Qualifier:
 
     async def _limited(self, firm: _Firm) -> LeadResult:
         async with self._semaphore:
-            result = await self._check_one(firm)
-        log.info(
-            "firm key=%s status=%s score=%s reason=%s",
-            result.key, result.status, result.score, result.reason,
-        )  # fmt: skip
-        return result
+            return _logged(await self._check_one(firm))
 
     async def _check_one(self, firm: _Firm) -> LeadResult:
         candidate = firm.candidate
@@ -205,7 +200,7 @@ class Qualifier:
         try:
             url = parse_website(candidate.website)
         except WebsiteError as error:
-            return firm.result("rejected", f"the website address is not usable: {error}")
+            return self._rejected_unread(firm, f"the website address is not usable: {error}")
         early = self._early_answer(firm)
         if early is not None:
             return early
@@ -224,10 +219,17 @@ class Qualifier:
         if from_store is not None:
             return from_store
         if firm.candidate.brand and firm.profile.exclude_chains:
-            return firm.result("rejected", f"part of a chain ({firm.candidate.brand})")
+            return self._rejected_unread(firm, f"part of a chain ({firm.candidate.brand})")
         if firm.profile.category_label(firm.candidate.category) is None:
-            return firm.result("rejected", f"{firm.candidate.category} is not in the profile")
+            return self._rejected_unread(firm, f"{firm.candidate.category} is not in the profile")
         return None
+
+    def _rejected_unread(self, firm: _Firm, reason: str) -> LeadResult:
+        """A rejection made without the website or the model. It is stored, so the run's review
+        lists it, but made again next run: it rests on the profile and the map, which change."""
+        result = firm.result("rejected", reason)
+        self._save(firm, result, days=0)
+        return result
 
     def _stored_answer(self, firm: _Firm) -> LeadResult | None:
         stored = self._store.find(firm.profile.name, firm.key)
@@ -385,7 +387,18 @@ class Qualifier:
 
 
 async def _same_site(firm: _Firm, earlier: _Firm) -> LeadResult:
-    return firm.result("skipped", f"same website as {earlier.candidate.name} in this batch")
+    return _logged(
+        firm.result("skipped", f"same website as {earlier.candidate.name} in this batch")
+    )
+
+
+def _logged(result: LeadResult) -> LeadResult:
+    """Every firm's decision goes to the log, so the logs can answer what happened to a firm."""
+    log.info(
+        "firm key=%s status=%s score=%s reason=%s",
+        result.key, result.status, result.score, result.reason,
+    )  # fmt: skip
+    return result
 
 
 def _count(results: Sequence[LeadResult]) -> RunCounts:

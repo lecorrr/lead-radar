@@ -32,7 +32,7 @@ from lead_radar.contracts import (
 )
 from lead_radar.signals import collapse, is_generic_mailbox
 
-PROMPT_VERSION = "qualify-v1"
+PROMPT_VERSION = "qualify-v2"
 OPENER_MAX_CHARS = 400
 MIN_EVIDENCE_WORDS = 4
 
@@ -159,9 +159,9 @@ copied word for word from the website text: one phrase or sentence of 4 to 30 wo
 reason you cannot back with an exact quote.
 - pitch: the id of the single best pitch, or "none" if no pitch fits.
 - firm_type: a few words on what the company does.
-- opener: the first two sentences a salesperson could send to this company, in the main language \
-of the website. Specific to this company. No links, no prices, no promises of results, no names \
-of people.
+- opener: the first two sentences a salesperson could send to this company, in the website's \
+main language if its code is one of {opener_languages}, otherwise in English. Specific to this \
+company. No links, no prices, no promises of results, no names of people.
 - language: the two-letter code of the website's main language.
 - When unsure, give a lower score. Never state a fact that is not on the website.
 
@@ -223,7 +223,10 @@ def build_messages(
     """(system, user) for one firm; `problem` explains why the previous answer was refused."""
     pitches = "\n".join(f"- {pitch.id}: {pitch.description}" for pitch in profile.pitches)
     system = SYSTEM_TEMPLATE.format(
-        agency=profile.agency, ideal_customer=profile.ideal_customer, pitches=pitches
+        agency=profile.agency,
+        ideal_customer=profile.ideal_customer,
+        pitches=pitches,
+        opener_languages=", ".join(profile.opener_fallback),
     )
     pages = "\n".join(f'<page url="{text.url}">\n{text.text}\n</page>' for text in dossier.texts)
     user = USER_TEMPLATE.format(

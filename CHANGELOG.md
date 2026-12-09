@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.2.4 (2026-12-09)
+
+From the second run on the map file (the same 40 Kyiv firms, on a fresh database):
+
+- A firm on a host that many firms share is now known by its page, not the host. A notary's
+  website was a Google Sites page, so its key was `sites.google.com`: a second firm on Google
+  Sites would have been skipped as the same website, one do-not-contact entry would have
+  blocked them all, and Airtable would have merged them into one row. On Google Sites,
+  Facebook, Instagram, Linktree and Telegram the key now keeps the path that names the firm
+  (`sites.google.com/view/<site>`).
+- A rejection made before the website is read (a chain, a category outside the profile, an
+  unusable address) is now stored, so `lead-radar review` lists it: the Telegram summary
+  counted 20 rejected and the review 19, the missing one an insurer's branch rejected as part
+  of a chain. It is made again on the next run, since it rests on the profile and the map.
+- Openers are in Ukrainian, Russian or English, as the site is, and in English for a site in
+  another language (prompt `qualify-v2`). Both profiles gained a Russian stock text: a
+  Russian site whose opener broke a rule got the English one. The stock texts' languages are
+  the opener's languages, and a profile must name them by two-letter code.
+- Every firm's decision is logged, the second firm with the same website in a batch
+  included; before, `docker compose logs` showed one of the run's two such skips.
+- README: the second run's numbers (18 qualified, the first run's 16 among them, in 38
+  seconds), and a limit: a firm near a threshold can land on either side from one run to the
+  next.
+
 ## 0.2.3 (2026-12-06)
 
 Documentation only, with the numbers of the first run on the map file (0.2.2, Kyiv):
