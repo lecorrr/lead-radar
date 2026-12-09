@@ -106,8 +106,9 @@ adapter, no service and no wiring.
    Every request goes only to a public address, checked again on each redirect; pages stop at
    1.5 MB; each request has 10 s. Every request asks for the profile's languages in order
    (`Accept-Language: uk, ru;q=0.9, en;q=0.8`), as a browser would: without it, two Kyiv sites
-   answered in Ukrainian on one run and in Russian on the next. A site that cannot be read is
-   rejected and looked at again in 7 days.
+   answered in Ukrainian on one run and in Russian on the next; with it, doba.ua answered in
+   Ukrainian on the last run, while msp.ua still answered in Russian. A site that cannot be read
+   is rejected and looked at again in 7 days.
 3. **Signals** (`signals.py`), by code: role mailboxes only (info@, office@; a personal address
    is never kept), phones, a contact form, a client portal, a careers page, a chat widget.
 4. **Ask the model** (`llm.py` with `qualify.build_messages`): the profile, the firm's facts,

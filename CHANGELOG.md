@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 (2026-12-09)
+
+Docs only: the live measurement of 0.4.0. Two runs of the same 40 Kyiv firms changed 1 decision
+and no grade, one grade being held by the margin, against 2 decisions and 6 grades with 0.3.0;
+the scores moved 1 point in the middle case and 8 at most. The decision that changed belongs to
+a firm the model cannot settle on. Of the two sites that had switched language between runs,
+doba.ua answered in Ukrainian on the last run, while msp.ua still answered in Russian.
+
 ## 0.4.0 (2026-12-09)
 
 Two runs of 0.3.0 on the same 40 Kyiv firms changed 2 decisions and 6 grades, no better than

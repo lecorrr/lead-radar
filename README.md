@@ -26,8 +26,8 @@ The domain is a profile, a YAML file: the same engine finds leads for a recruiti
   JSON schema: does it fit, how well (0 to 100), why (with quotes), which service to offer, and
   an opener in the site's language: Ukrainian, Russian or English, and English for a site in
   any other. The firm gets the middle score, most answers must back the lead, and a grade
-  changes only when the score is 5 points past its band. Replayed on the answers of live runs,
-  this cut the grade changes between two runs from about 6 to about 1.
+  changes only when the score is 5 points past its band. Two live runs then changed no grade
+  and one decision, where one answer per firm had changed 5 grades and 2 decisions.
 - **Keeps only what checks out.** A reason survives only if its quote is on the site. The pitch
   must be one the profile offers. An opener with a link, an email, a phone number or a price is
   replaced. Code makes the score and the decision: the model's fit, moved only by the firm's
@@ -272,7 +272,11 @@ two words, which never count as evidence, while the other two backed it. And one
 in Russian on the second run, after Ukrainian on the first. 0.4.0 judges every answer, keeps a
 grade until the score is 5 points past its band, and asks sites for the Ukrainian version
 first. Replayed through the new code on those two runs' answers, they would have differed in 1
-decision and 2 grades; [docs/DECISIONS.md](docs/DECISIONS.md) has the method.
+decision and 2 grades; [docs/DECISIONS.md](docs/DECISIONS.md) has the method. Two live runs of
+0.4.0 the same day changed 1 decision and no grade, one grade being held by the margin, and
+the scores moved 1 point in the middle case and 8 at most. The decision that changed belongs
+to a firm the model cannot settle on: in one run two of its three answers said it is not the
+kind of firm the profile is for, in another all three said it is.
 
 ## Data and the rules it keeps
 
@@ -309,9 +313,10 @@ decision and 2 grades; [docs/DECISIONS.md](docs/DECISIONS.md) has the method.
   stops grades from flickering, but a firm whose score moves 5 points past a line changes grade,
   and one the answers split on can change decision. A kept grade can sit up to 5 points outside
   its band, such as a B at 82; the review marks it "grade kept". Moving a line in the profile
-  starts the grades again from the scores, so the change shows at once. The 0.4.0 numbers come
-  from replaying stored answers: two live runs with `lead-radar recheck` between, then
-  `lead-radar compare`, measure them.
+  starts the grades again from the scores, so the change shows at once.
+- Some sites ignore the request for their Ukrainian version. Of the two that changed language
+  between runs, doba.ua answered in Ukrainian on the last run, but msp.ua still answered in
+  Russian, so its opener is in Russian.
 - Websites on the map go stale: on the first map run in Kyiv, 9 of 37 did not answer (5
   failed name lookups, 2 broken certificates, a server error and a refusal). A site that https
   cannot reach is tried once over plain http; the summary counts the ones that still did not

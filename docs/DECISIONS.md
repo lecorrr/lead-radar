@@ -146,8 +146,13 @@ The margin does most of the work on grades: 4 points gave 2.0, 5 gave 1.2 and 6 
 5, half a band, is where more margin stops paying. The middle score and the majority matter in
 the rarer cases, like the dropped A lead, which the new rule keeps. Run through the new code,
 the two 9 December runs would have differed in 1 decision and 2 grades instead of 2 and 6.
-These numbers come from the same answers the rule was chosen on; two new live runs are the
-check.
+These numbers come from the same answers the rule was chosen on, so two new live runs were
+the check. On 9 December they changed 1 decision and no grade, one grade being held by the
+margin, and the scores moved 1 point in the middle case and 8 at most. The decision that
+changed belongs to a firm the model cannot settle on: two of its three answers said it does
+not fit in one run, and all three said it does in another. Asking sites for Ukrainian helped
+one of the two sites that had switched language (doba.ua answered in Ukrainian on the last
+run); msp.ua still answered in Russian, and the majority keeps its decision steady regardless.
 
 **Considered:** more answers per firm (each costs as much again, and none helps a firm whose
 score sits on a line); averaging the fits (a fit with no answer behind it); pooling a firm's

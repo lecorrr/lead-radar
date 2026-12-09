@@ -10,7 +10,7 @@ x-logging: &logging
 services:
   lead-radar:
     build: .
-    image: lead-radar:0.4.0
+    image: lead-radar:0.4.1
     environment:
       LEAD_RADAR_API_TOKEN: ${LEAD_RADAR_API_TOKEN:?run lead-radar make-env}
       LEAD_RADAR_MODEL: ${LEAD_RADAR_MODEL:-openai}
