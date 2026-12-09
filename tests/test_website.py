@@ -237,3 +237,20 @@ async def test_saved_sites_cannot_be_escaped(tmp_path: Path) -> None:
             await resolve(host)
     async with httpx.AsyncClient(transport=fixture_transport(root)) as http:
         assert (await http.get("https://firm.ua/missing")).status_code == 404
+
+
+async def test_a_site_is_asked_for_its_version_in_the_languages_given_in_order() -> None:
+    # Some sites pick a language version per request when the browser does not say; one such
+    # site answered in Ukrainian on two runs and in Russian on the third.
+    asked: list[str | None] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers.get("accept-language"))
+        return home_only(httpx.Response(404))(request)
+
+    await reader_for(handle).read("https://firm.ua/", languages=("uk", "ru", "en"))
+    assert len(asked) == 2  # robots.txt and the home page
+    assert set(asked) == {"uk, ru;q=0.9, en;q=0.8"}
+    asked.clear()
+    await reader_for(handle).read("https://firm.ua/")
+    assert asked == [None, None]

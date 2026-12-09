@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Sequence
 from datetime import timedelta
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from lead_radar.contracts import (
     ModelReply,
     Profile,
     QualifyRequest,
+    Site,
 )
 from lead_radar.llm import BaselineModel
 from lead_radar.service import UnknownProfileError
@@ -431,7 +433,7 @@ async def test_firms_run_at_most_concurrency_at_a_time(
     assert 1 < peak <= 4
 
 
-async def test_three_answers_are_asked_for_and_the_middle_one_is_kept(
+async def test_three_answers_are_asked_for_and_the_middle_score_decides(
     profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
 ) -> None:
     model = ScriptedModel(
@@ -441,7 +443,13 @@ async def test_three_answers_are_asked_for_and_the_middle_one_is_kept(
     )
     qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
     (result,) = (await qualifier.qualify(request(make_candidate()))).results
-    assert (result.model_fit, result.model_fits) == (70, [45, 73, 70])
+    # size medium adds 5 to each fit
+    assert (result.score, result.model_scores, result.model_fits) == (
+        75,
+        [50, 78, 75],
+        [45, 73, 70],
+    )
+    assert (result.model_fit, result.reasons_held) == (70, 3)
     assert result.opener == "Добрий день! Третя відповідь."
     assert len(model.calls) == 3
     review = store.run_review("run-1")
@@ -455,7 +463,144 @@ async def test_a_failed_call_leaves_the_others_and_of_two_the_lower_is_kept(
     model = ScriptedModel(answer(fit_score=80), ModelError("timed out"), answer(fit_score=60))
     qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
     (result,) = (await qualifier.qualify(request(make_candidate()))).results
-    assert (result.status, result.model_fit, result.model_fits) == ("qualified", 60, [80, 60])
+    assert (result.status, result.score, result.model_scores) == ("qualified", 65, [85, 65])
+    assert (result.model_fit, result.model_fits) == (60, [80, 60])
+
+
+async def test_one_answer_without_a_backed_reason_does_not_reject_the_firm(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    # Seen in a real run: the answer with the middle fit quoted two words, which never count
+    # as evidence, and an A lead was dropped although the other two answers backed it.
+    two_words = [{"pain": "documents typed in by hand", "evidence": "BAS вручну"}]
+    model = ScriptedModel(
+        answer(fit_score=69, size="unknown"),
+        answer(fit_score=82, size="unknown", pains=two_words),
+        answer(fit_score=82, size="unknown"),
+    )
+    qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
+    (result,) = (await qualifier.qualify(request(make_candidate()))).results
+    assert (result.status, result.priority, result.score) == ("qualified", "A", 82)
+    assert [pain.evidence for pain in result.pains] == ["наші бухгалтери вносять їх у BAS вручну"]
+    assert (result.model_scores, result.reasons_held) == ([69, 82, 82], 2)
+    assert "the reasons held in 2 of 3 answers" in result.flags
+
+
+async def test_the_middle_is_taken_over_scores_so_size_counts(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    # By fit alone the middle answer is the one that calls the firm a one-person practice,
+    # which takes 25 points off; with size counted, the middle score is 74.
+    model = ScriptedModel(
+        answer(fit_score=70, size="medium"),
+        answer(fit_score=72, size="solo"),
+        answer(fit_score=74, size="small"),
+    )
+    qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
+    (result,) = (await qualifier.qualify(request(make_candidate()))).results
+    assert (result.status, result.priority, result.score, result.size) == (
+        "qualified",
+        "B",
+        74,
+        "small",
+    )
+    assert (result.model_fits, result.model_scores) == ([70, 72, 74], [75, 47, 74])
+
+
+async def test_most_answers_must_find_that_the_firm_fits(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel(
+        answer(fit_score=85, size="unknown"),
+        answer(fits_profile=False, fit_score=78, size="unknown", firm_type="online lender"),
+        answer(fits_profile=False, fit_score=40, size="unknown", firm_type="online lender"),
+    )
+    qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
+    (result,) = (await qualifier.qualify(request(make_candidate()))).results
+    assert (result.status, result.score, result.reasons_held) == ("rejected", 78, 1)
+    assert result.reason == "not the kind of firm the profile is for (online lender)"
+
+
+async def test_a_grade_holds_until_the_score_is_five_points_past_its_band(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    # Lines at 70 and 80, a margin of 5: a B stays a B up to 84, an A stays an A down to 75.
+    clock = Clock()
+    fits = [76, 82, 86, 76, 74]
+    model = ScriptedModel(*(answer(fit_score=fit, size="unknown") for fit in fits))
+    qualifier = make_qualifier(profiles, reader, store, model=model, clock=clock)
+    grades = []
+    for week in range(len(fits)):
+        response = await qualifier.qualify(request(make_candidate(), run_id=f"week-{week}"))
+        (result,) = response.results
+        grades.append((result.priority, result.score, result.grade_kept))
+        store.make_due(now=clock.now)
+        clock.now += timedelta(minutes=1)
+    assert grades == [
+        ("B", 76, False),
+        ("B", 82, True),
+        ("A", 86, False),
+        ("A", 76, True),
+        ("B", 74, False),
+    ]
+
+
+async def test_after_a_line_moves_the_grades_start_again_from_the_scores(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    # Raising where A starts must show at once: the margin is for the model's noise, not for a
+    # change of the lines.
+    clock = Clock()
+    model = ScriptedModel(*(answer(fit_score=82, size="unknown") for _ in range(3)))
+    profile = profiles["automation-agency"]
+    stricter = profile.model_copy(
+        update={"scoring": profile.scoring.model_copy(update={"priority_a_at": 85})}
+    )
+    grades = []
+    for week, chosen in enumerate((profile, stricter, stricter)):
+        qualifier = make_qualifier(
+            {**profiles, "automation-agency": chosen}, reader, store, model=model, clock=clock
+        )
+        response = await qualifier.qualify(request(make_candidate(), run_id=f"week-{week}"))
+        (result,) = response.results
+        grades.append((result.priority, result.grade_kept, result.grade_lines))
+        store.make_due(now=clock.now)
+        clock.now += timedelta(minutes=1)
+    assert grades == [
+        ("A", False, (60, 70, 80)),
+        ("B", False, (60, 70, 85)),
+        ("B", False, (60, 70, 85)),
+    ]
+
+
+async def test_a_firm_rejected_last_time_gets_the_grade_of_its_score(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    clock = Clock()
+    model = ScriptedModel(
+        answer(fits_profile=False, fit_score=82, size="unknown"),
+        answer(fit_score=82, size="unknown"),
+    )
+    qualifier = make_qualifier(profiles, reader, store, model=model, clock=clock)
+    await qualifier.qualify(request(make_candidate(), run_id="week-1"))
+    store.make_due(now=clock.now)
+    clock.now += timedelta(minutes=1)
+    (result,) = (await qualifier.qualify(request(make_candidate(), run_id="week-2"))).results
+    assert (result.status, result.priority, result.grade_kept) == ("qualified", "A", False)
+
+
+async def test_websites_are_asked_for_the_profiles_languages(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    asked: list[tuple[str, ...]] = []
+
+    class Recording:
+        async def read(self, url: str, *, languages: Sequence[str] = ()) -> Site:
+            asked.append(tuple(languages))
+            return await reader.read(url, languages=languages)
+
+    await make_qualifier(profiles, Recording(), store).qualify(request(make_candidate()))
+    assert asked == [("uk", "ru", "en")]
 
 
 async def test_when_every_call_fails_the_firm_is_skipped(

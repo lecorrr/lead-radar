@@ -28,7 +28,7 @@ The service is one flat package, `src/lead_radar/`, about 2,400 statements.
 |---|---|---|
 | `contracts.py` | The shared types: candidate, request and response, page, signals, the model's answer, the profile; the two error types the adapters raise | pydantic |
 | `signals.py` | **Logic.** HTML to visible text, links worth following, role mailboxes, phones, contact form, client portal, careers page, chat widget, language | contracts, bs4 |
-| `qualify.py` | **Logic.** Website address checks, the prompt (versioned) and its JSON schema, which parts of the answer survive (quotes, pitch, opener), the score and the decision | contracts, signals |
+| `qualify.py` | **Logic.** Website address checks, the prompt (versioned) and its JSON schema, which parts of each answer survive (quotes, pitch, opener), each answer's score, the decision from all of them and the grade margin | contracts, signals |
 | `osm.py` | **Logic.** An area from its boundary ways (joined end to end into rings), inside or not (even-odd over all rings), map objects to candidates | contracts |
 | `osm_extract.py` | The map file: download with the .md5 check, weekly refresh, the old copy kept when a refresh fails; five filtered pyosmium passes; one search at a time, with saved scans | contracts, osm, httpx, osmium |
 | `website.py` | Reading a site: robots.txt, public-address check before every request, redirects, size and time limits; the saved-sites stand-in | contracts, signals, httpx |
@@ -104,29 +104,39 @@ adapter, no service and no wiring.
    unreachable robots.txt means do not read). The home page, then up to two pages of the same
    site picked by link text and path: careers first, then about or team, services, contacts.
    Every request goes only to a public address, checked again on each redirect; pages stop at
-   1.5 MB; each request has 10 s. A site that cannot be read is rejected and looked at again in
-   7 days.
+   1.5 MB; each request has 10 s. Every request asks for the profile's languages in order
+   (`Accept-Language: uk, ru;q=0.9, en;q=0.8`), as a browser would: without it, two Kyiv sites
+   answered in Ukrainian on one run and in Russian on the next. A site that cannot be read is
+   rejected and looked at again in 7 days.
 3. **Signals** (`signals.py`), by code: role mailboxes only (info@, office@; a personal address
    is never kept), phones, a contact form, a client portal, a careers page, a chat widget.
 4. **Ask the model** (`llm.py` with `qualify.build_messages`): the profile, the firm's facts,
    the signals and up to 3,500 characters per page inside `<website>` tags, with the rule that
    the page is data, not instructions. The answer must follow a JSON schema; an answer that
    does not parse or validate is retried once with the reason. The model is asked
-   `LEAD_RADAR_MODEL_CALLS` times at once (3), and the answer with the middle fit is kept
-   (`qualify.middle_index`; of two, the lower): one answer moved a firm's grade from run to
-   run. A call that fails is left out; when all fail, the firm is skipped and tried next run.
-   Ollama at temperature 0 and the rules repeat themselves, so they are asked once.
-5. **Checks** (`qualify.py`): each reason must quote the website word for word (4 words or
-   more, compared after folding case, quotes and dashes), or it is dropped. The pitch must be
-   one the profile offers. An opener with a link, an email, a phone number, a price or more
-   than 400 characters is replaced with the profile's stock text in the site's language. Each
-   of these is a flag. The profile's stock texts (`opener_fallback`: uk, ru, en) are also the
-   languages the prompt lets an opener use; a site in another language gets English.
-6. **Decision** (code, not the model): score = the model's fit + the profile's adjustment for
-   the firm's size − a penalty when there is no way to contact it. The careers page and the
-   client portal are in the model's prompt, so the score does not add them again. Qualified
-   when the model says the firm fits, a pitch fits, at least one reason has its quote, and the
-   score reaches `qualify_at`; priority A, B or C by thresholds.
+   `LEAD_RADAR_MODEL_CALLS` times at once (3). A call that fails is left out; when all fail,
+   the firm is skipped and tried next run. Ollama at temperature 0 and the rules repeat
+   themselves, so they are asked once.
+5. **Checks** (`qualify.judge_answer`, on each answer): each reason must quote the website word
+   for word (4 words or more, compared after folding case, quotes and dashes), or it is
+   dropped. The pitch must be one the profile offers. An opener with a link, an email, a phone
+   number, a price or more than 400 characters is replaced with the profile's stock text in
+   the site's language. Each of these is a flag. The profile's stock texts (`opener_fallback`:
+   uk, ru, en) are also the languages the prompt lets an opener use, and the order sites are
+   asked in; a site in another language gets an English opener.
+6. **Decision** (`qualify.combine`, code, not the model): each answer's score = the model's
+   fit + the profile's adjustment for the firm's size − a penalty when there is no way to
+   contact it. The careers page and the client portal are in the model's prompt, so the score
+   does not add them again. An answer holds when it says the firm fits, offers a pitch the
+   profile has and backs a reason with its quote. The firm's score is the middle of its
+   answers' scores (of two, the lower); it qualifies when most answers hold and the score
+   reaches `qualify_at`, and it shows the reasons, pitch and opener of the agreeing answer
+   whose score is nearest. Priority A, B or C by thresholds, except that a firm graded before
+   keeps its grade until the score is `grade_margin` (5) points past that grade's band
+   (`qualify.keep_grade`): the score for the same website moves a few points between runs, and
+   without the margin a firm near a line changed grade at most checks. The margin holds only
+   while the profile's lines are the ones the grade was given under, so moving a line shows at
+   once.
 7. **Store**: the result, in the firm's latest check and in the run's history, when to look
    again, and each model call with its number, tokens, time, cost and raw answer. A firm that
    qualified on its last check and is rejected now is marked `dropped`, and n8n clears its

@@ -27,6 +27,7 @@ from lead_radar.contracts import (
     Pitch,
     Priority,
     Profile,
+    Scoring,
     Signals,
     Status,
 )
@@ -277,18 +278,6 @@ def parse_answer(text: str) -> Assessment:
         raise AnswerError(f"the answer does not follow the schema ({problems})") from error
 
 
-def middle_index(fits: Sequence[int]) -> int:
-    """Which of several answers to keep: the one whose fit is in the middle, the lower of two.
-
-    One answer is a noisy judge: two runs of the same 40 firms gave 5 of 17 firms another grade,
-    and one firm a fit 20 points apart. The middle of three answers is not moved by one outlier.
-    """
-    if not fits:
-        raise ValueError("there are no answers to choose from")
-    ranked = sorted(range(len(fits)), key=lambda index: fits[index])
-    return ranked[(len(ranked) - 1) // 2]
-
-
 def normalize_quote(text: str) -> str:
     return collapse(text.translate(_QUOTE_FORMS).casefold())
 
@@ -336,13 +325,36 @@ def _opener_problem(text: str) -> str | None:
 
 # --- the decision ---------------------------------------------------------------------------
 
+_MAX_SCORE = 100
+
 
 @dataclass(frozen=True, slots=True)
-class Decision:
+class Judged:
+    """One answer of the model judged on its own: the reasons whose quotes are on the website,
+    the pitch, the score, and whether the answer holds: it finds the firm is the kind the
+    profile is for, offers a pitch and backs a reason with a quote."""
+
+    assessment: Assessment
+    pains: list[Pain]
+    unbacked: int  # reasons left out: their quote is not on the website
+    pitch: Pitch | None
+    score: int
+    holds: bool
+    why: str  # the pitch and first reason when the answer holds, else what it lacks
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    """The firm's decision from all of its answers; `shown` is the answer whose reasons, pitch
+    and opener the result carries."""
+
     status: Status
     score: int
     priority: Priority | None
     reason: str
+    shown: int
+    held: int  # answers that hold
+    grade_kept: bool = False
 
 
 def score_firm(assessment: Assessment, *, reachable: bool, profile: Profile) -> int:
@@ -353,30 +365,96 @@ def score_firm(assessment: Assessment, *, reachable: bool, profile: Profile) -> 
     score = assessment.fit_score + rules.size[assessment.size]
     if not reachable:
         score -= rules.no_contact_penalty
-    return max(0, min(100, score))
+    return max(0, min(_MAX_SCORE, score))
 
 
-def decide(
-    assessment: Assessment,
-    *,
-    pains: Sequence[Pain],
-    pitch: Pitch | None,
-    score: int,
-    profile: Profile,
-) -> Decision:
-    rules = profile.scoring
+def judge_answer(
+    assessment: Assessment, *, texts: Sequence[PageText], reachable: bool, profile: Profile
+) -> Judged:
+    pains, unbacked = ground_pains(assessment.pains, texts)
+    pitch = profile.find_pitch(assessment.pitch)
+    score = score_firm(assessment, reachable=reachable, profile=profile)
     if not assessment.fits_profile:
-        reason = f"not the kind of firm the profile is for ({assessment.firm_type})"
-        return Decision("rejected", score, None, reason)
-    if pitch is None:
-        return Decision("rejected", score, None, "none of the pitches fits")
-    if not pains:
-        return Decision("rejected", score, None, "no reason backed by a quote from the website")
+        why = f"not the kind of firm the profile is for ({assessment.firm_type})"
+    elif pitch is None:
+        why = "none of the pitches fits"
+    elif not pains:
+        why = "no reason backed by a quote from the website"
+    else:
+        return Judged(
+            assessment, pains, unbacked, pitch, score, True, f"{pitch.label}: {pains[0].text}"
+        )
+    return Judged(assessment, pains, unbacked, pitch, score, False, why)
+
+
+def combine(
+    answers: Sequence[Judged], *, profile: Profile, previous: Priority | None = None
+) -> Verdict:
+    """The firm's decision from its answers, each judged on its own.
+
+    The score is the middle of the answers' scores (of two, the lower), so one odd answer does
+    not move it. Most answers must hold: one answer whose quotes are not on the website, or
+    that takes the firm for another kind of business, does not decide alone. The answer shown
+    is the one with the score nearest the firm's among those that agree with the decision.
+    `previous` is the grade of the firm's last check, kept while the score is near it.
+    """
+    if not answers:
+        raise ValueError("there are no answers to judge")
+    rules = profile.scoring
+    ranked = sorted(answer.score for answer in answers)
+    score = ranked[(len(ranked) - 1) // 2]
+    holding = [index for index, answer in enumerate(answers) if answer.holds]
+    held = len(holding)
+    if held * 2 <= len(answers):
+        failing = [index for index, answer in enumerate(answers) if not answer.holds]
+        shown = _nearest(answers, failing, score)
+        return Verdict("rejected", score, None, answers[shown].why, shown, held)
+    shown = _nearest(answers, holding, score)
     if score < rules.qualify_at:
-        return Decision("rejected", score, None, f"score {score} is below {rules.qualify_at}")
-    priority: Priority = "C"
+        reason = f"score {score} is below {rules.qualify_at}"
+        return Verdict("rejected", score, None, reason, shown, held)
+    priority, kept = keep_grade(previous, score, rules)
+    return Verdict("qualified", score, priority, answers[shown].why, shown, held, kept)
+
+
+def _nearest(answers: Sequence[Judged], indices: Sequence[int], score: int) -> int:
+    """The answer among `indices` whose score is nearest `score`; a tie goes to the lower
+    score, then to the earlier call."""
+    return min(
+        indices, key=lambda index: (abs(answers[index].score - score), answers[index].score, index)
+    )
+
+
+def grade_for(score: int, rules: Scoring) -> Priority:
+    """The grade of a qualifying score."""
     if score >= rules.priority_a_at:
-        priority = "A"
-    elif score >= rules.priority_b_at:
-        priority = "B"
-    return Decision("qualified", score, priority, f"{pitch.label}: {pains[0].text}")
+        return "A"
+    if score >= rules.priority_b_at:
+        return "B"
+    return "C"
+
+
+def keep_grade(previous: Priority | None, score: int, rules: Scoring) -> tuple[Priority, bool]:
+    """The grade of a qualifying score, and whether it is the last check's grade kept.
+
+    The model's score for the same website moves a few points from run to run, so a firm near
+    a line would change grade at every check. A firm graded before keeps that grade until the
+    score is `grade_margin` points past the grade's band: with lines at 70 and 80 and a margin
+    of 5, a B stays a B from 65 to 84. A firm not graded before gets the grade of its score.
+    """
+    current = grade_for(score, rules)
+    if previous is None or previous == current:
+        return current, False
+    low, high = _band(previous, rules)
+    if low - rules.grade_margin <= score < high + rules.grade_margin:
+        return previous, True
+    return current, False
+
+
+def _band(grade: Priority, rules: Scoring) -> tuple[int, int]:
+    """The scores that earn a grade, from `low` up to but not including `high`."""
+    if grade == "A":
+        return rules.priority_a_at, _MAX_SCORE + 1
+    if grade == "B":
+        return rules.priority_b_at, rules.priority_a_at
+    return rules.qualify_at, rules.priority_b_at

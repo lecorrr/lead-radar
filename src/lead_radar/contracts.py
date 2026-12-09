@@ -251,8 +251,14 @@ class LeadResult(BaseModel):
     site_error: SiteErrorKind | None = None  # set when the website could not be read
     model: str | None = None
     prompt_version: str | None = None
-    model_fit: int | None = None  # the fit of the answer kept: the middle one
+    model_fit: int | None = None  # the fit of the answer whose reasons and opener are shown
     model_fits: list[int] = Field(default_factory=list)  # every answer's fit, in call order
+    model_scores: list[int] = Field(default_factory=list)  # every answer's score, in call order
+    reasons_held: int | None = None  # how many answers found the firm fits, with backed reasons
+    grade_kept: bool = False  # the grade of the last check, kept: the score is near its band
+    # qualify_at, priority_b_at and priority_a_at when the grade was given; a grade is kept only
+    # while the profile's lines are the same
+    grade_lines: tuple[int, int, int] | None = None
     dropped: bool = False  # qualified on its last check and not on this one
     checked_at: datetime
 
@@ -290,13 +296,26 @@ class Scoring(_Input):
     qualify_at: int = Field(ge=0, le=100)
     priority_b_at: int = Field(ge=0, le=100)
     priority_a_at: int = Field(ge=0, le=100)
+    # points a score must go past the edge of a firm's last grade before the grade changes
+    grade_margin: int = Field(ge=0, le=50)
     no_contact_penalty: int = Field(ge=0, le=100)
     size: dict[Size, int]
+
+    @property
+    def lines(self) -> tuple[int, int, int]:
+        """Where a firm qualifies, where B starts and where A starts."""
+        return self.qualify_at, self.priority_b_at, self.priority_a_at
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
         if not self.qualify_at <= self.priority_b_at <= self.priority_a_at:
             raise ValueError("need qualify_at <= priority_b_at <= priority_a_at")
+        bands = (self.priority_b_at - self.qualify_at, self.priority_a_at - self.priority_b_at)
+        if any(0 < width <= self.grade_margin for width in bands):
+            raise ValueError(
+                f"grade_margin must be smaller than each grade band (C {bands[0]} points wide, "
+                f"B {bands[1]}), or a grade could outlast a whole band"
+            )
         missing = [size for size in SIZES if size not in self.size]
         if missing:
             raise ValueError(f"size needs a value for every size; missing: {', '.join(missing)}")

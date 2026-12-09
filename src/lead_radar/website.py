@@ -3,8 +3,10 @@ same site.
 
 Website addresses come from open map data that anyone can edit, so only public addresses are
 contacted: each host is resolved and checked before every request, redirects included. Pages are
-cut at a size limit, and every request has a timeout. Also the saved-websites stand-in that tests,
-evals and offline demos use instead of the internet.
+cut at a size limit, and every request has a timeout. A site is asked for its version in the
+profile's languages, as a browser would; without that, some sites change language between
+visits. Also the saved-websites stand-in that tests, evals and offline demos use instead of the
+internet.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ import asyncio
 import ipaddress
 import logging
 import socket
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -73,30 +75,34 @@ class SiteReader:
         self._max_bytes = max_bytes
         self._timeout = httpx.Timeout(timeout_s)
 
-    async def read(self, url: str) -> Site:
-        """The home page and up to two more pages. A site that https cannot connect to (no TLS,
-        a broken certificate, nothing on port 443) gets one try over plain http."""
+    async def read(self, url: str, *, languages: Sequence[str] = ()) -> Site:
+        """The home page and up to two more pages, in the first of `languages` the site has.
+        A site that https cannot connect to (no TLS, a broken certificate, nothing on port 443)
+        gets one try over plain http."""
+        headers = {"User-Agent": self._user_agent, "Accept": "text/html,text/plain;q=0.8"}
+        if languages:
+            headers["Accept-Language"] = accept_language(languages)
         try:
-            return await self._read(url)
+            return await self._read(url, headers)
         except SiteError as error:
             if not (url.startswith("https://") and isinstance(error.__cause__, httpx.ConnectError)):
                 raise
             first = error
         log.info("https failed, trying http url=%s reason=%s", url, first)
         try:
-            return await self._read("http://" + url.removeprefix("https://"))
+            return await self._read("http://" + url.removeprefix("https://"), headers)
         except SiteError as second:
             if second.kind == "unreachable":
                 raise first from first.__cause__  # http did not help: the https cause stands
             raise
 
-    async def _read(self, url: str) -> Site:
-        rules = await self._robots(url)
+    async def _read(self, url: str, headers: Mapping[str, str]) -> Site:
+        rules = await self._robots(url, headers)
         if not rules.can_fetch(ROBOTS_AGENT, url):
             raise SiteError("robots", "the site's robots.txt asks robots not to read it")
-        home = await self._get(url, self._max_bytes)
+        home = await self._get(url, self._max_bytes, headers)
         if _origin(home.url) != _origin(url):
-            rules = await self._robots(home.url)
+            rules = await self._robots(home.url, headers)
             if not rules.can_fetch(ROBOTS_AGENT, home.url):
                 raise SiteError("robots", "the site's robots.txt asks robots not to read it")
         if home.status != 200:
@@ -107,17 +113,19 @@ class SiteReader:
         key = site_key(home.url)
         pages = [home_page]
         for extra_url in pick_extra_pages(parse_page(home_page), key, self._max_pages - 1):
-            page = await self._optional_page(extra_url, rules)
+            page = await self._optional_page(extra_url, rules, headers)
             if page is not None:
                 pages.append(page)
         return Site(url=home.url, key=key, pages=tuple(pages))
 
-    async def _optional_page(self, url: str, rules: RobotFileParser) -> Page | None:
+    async def _optional_page(
+        self, url: str, rules: RobotFileParser, headers: Mapping[str, str]
+    ) -> Page | None:
         """A page after the home page; a missing or failing one is left out, not fatal."""
         if not rules.can_fetch(ROBOTS_AGENT, url):
             return None
         try:
-            fetched = await self._get(url, self._max_bytes)
+            fetched = await self._get(url, self._max_bytes, headers)
         except SiteError as error:
             log.info("page skipped url=%s kind=%s reason=%s", url, error.kind, error)
             return None
@@ -126,11 +134,11 @@ class SiteReader:
             return None
         return Page(fetched.url, decode_html(fetched.body, fetched.content_type))
 
-    async def _robots(self, url: str) -> RobotFileParser:
+    async def _robots(self, url: str, headers: Mapping[str, str]) -> RobotFileParser:
         """Rules for the site, read as RFC 9309 says: a 4xx means there are no rules; a 5xx, a
         429 or no answer means the site must not be read, so it counts as unreachable."""
         robots_url = f"{_origin(url)}/robots.txt"
-        fetched = await self._get(robots_url, ROBOTS_MAX_BYTES)
+        fetched = await self._get(robots_url, ROBOTS_MAX_BYTES, headers)
         parser = RobotFileParser(robots_url)
         if fetched.status == 200:
             parser.parse(decode_html(fetched.body, fetched.content_type).splitlines())
@@ -140,11 +148,11 @@ class SiteReader:
             raise SiteError("unreachable", f"robots.txt answered HTTP {fetched.status}")
         return parser
 
-    async def _get(self, url: str, max_bytes: int) -> _Fetched:
+    async def _get(self, url: str, max_bytes: int, headers: Mapping[str, str]) -> _Fetched:
         current = url
         for _ in range(MAX_REDIRECTS + 1):
             await self._require_public(current)
-            fetched = await self._get_once(current, max_bytes)
+            fetched = await self._get_once(current, max_bytes, headers)
             if fetched.status not in _REDIRECTS or not fetched.location:
                 return fetched
             current = urljoin(current, fetched.location)
@@ -161,8 +169,7 @@ class SiteReader:
             if not ipaddress.ip_address(address).is_global:
                 raise SiteError("blocked", f"{host} resolves to a non-public address ({address})")
 
-    async def _get_once(self, url: str, max_bytes: int) -> _Fetched:
-        headers = {"User-Agent": self._user_agent, "Accept": "text/html,text/plain;q=0.8"}
+    async def _get_once(self, url: str, max_bytes: int, headers: Mapping[str, str]) -> _Fetched:
         body = bytearray()
         try:
             async with self._http.stream(
@@ -181,6 +188,16 @@ class SiteReader:
             location=response.headers.get("location"),
             body=bytes(body[:max_bytes]),
         )
+
+
+def accept_language(languages: Sequence[str]) -> str:
+    """An Accept-Language value that prefers the languages in order: ("uk", "ru", "en") gives
+    "uk, ru;q=0.9, en;q=0.8"."""
+    weighted = [
+        language if rank == 0 else f"{language};q={max(10 - rank, 1) / 10:g}"
+        for rank, language in enumerate(languages)
+    ]
+    return ", ".join(weighted)
 
 
 def _origin(url: str) -> str:

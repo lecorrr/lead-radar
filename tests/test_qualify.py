@@ -19,15 +19,18 @@ from lead_radar.contracts import (
 from lead_radar.qualify import (
     OPENER_MAX_CHARS,
     AnswerError,
+    Judged,
     WebsiteError,
     build_answer_schema,
     build_messages,
     check_opener,
+    combine,
     contact_email,
-    decide,
+    grade_for,
     ground_pains,
     is_reachable,
-    middle_index,
+    judge_answer,
+    keep_grade,
     missing_required_signal,
     normalize_quote,
     parse_answer,
@@ -296,49 +299,144 @@ def test_score_stays_within_0_and_100(fit: int, size: str, reachable: bool) -> N
     assert 0 <= score <= 100
 
 
+PAGE = PageText("https://f.ua/", "Первинні документи наші бухгалтери вносять їх у BAS вручну.")
+BACKED = [{"pain": "manual entry", "evidence": "вносять їх у BAS вручну"}]
+
+
 @pytest.mark.parametrize(
-    ("fits", "has_pitch", "pains", "score", "status", "priority", "reason"),
+    ("changes", "holds", "why"),
     [
-        (False, True, [PAIN], 90, "rejected", None, "not the kind of firm"),
-        (True, False, [PAIN], 90, "rejected", None, "none of the pitches"),
-        (True, True, [], 90, "rejected", None, "no reason backed by a quote"),
-        (True, True, [PAIN], 59, "rejected", None, "score 59 is below 60"),
-        (True, True, [PAIN], 60, "qualified", "C", "Document intake: manual entry"),
-        (True, True, [PAIN], 70, "qualified", "B", "Document intake"),
-        (True, True, [PAIN], 80, "qualified", "A", "Document intake"),
+        (
+            {"fits_profile": False, "firm_type": "a bakery"},
+            False,
+            "not the kind of firm (a bakery)",
+        ),
+        ({"pitch": "none"}, False, "none of the pitches fits"),
+        ({"pains": []}, False, "no reason backed by a quote from the website"),
+        (
+            {"pains": [{"pain": "manual entry", "evidence": "BAS вручну"}]},
+            False,
+            "no reason backed",
+        ),
+        ({}, True, "Document intake: manual entry"),
     ],
 )
-def test_decision_rules(
-    profile: Profile,
-    fits: bool,
-    has_pitch: bool,
-    pains: list[Pain],
-    score: int,
-    status: str,
-    priority: str | None,
-    reason: str,
+def test_an_answer_holds_when_the_firm_fits_with_a_pitch_and_a_backed_reason(
+    profile: Profile, changes: dict[str, object], holds: bool, why: str
 ) -> None:
-    pitch = profile.find_pitch("document-intake") if has_pitch else None
-    decision = decide(
-        assessment(fits_profile=fits), pains=pains, pitch=pitch, score=score, profile=profile
+    judged = judge_answer(
+        assessment(**{"pains": BACKED, **changes}), texts=(PAGE,), reachable=True, profile=profile
     )
-    assert (decision.status, decision.priority) == (status, priority)
-    assert reason in decision.reason
+    assert judged.holds is holds
+    assert why.replace("firm (", "firm the profile is for (") in judged.why
+
+
+def test_a_judged_answer_keeps_the_backed_reasons_and_counts_the_rest(profile: Profile) -> None:
+    pains = [*BACKED, {"pain": "slow replies", "evidence": "відповідаємо протягом трьох днів"}]
+    judged = judge_answer(assessment(pains=pains), texts=(PAGE,), reachable=True, profile=profile)
+    assert ([pain.text for pain in judged.pains], judged.unbacked) == (["manual entry"], 1)
+
+
+def judged(score: int, *, holds: bool = True, why: str = "Document intake: manual entry") -> Judged:
+    reason = why if holds else "not the kind of firm the profile is for (a bakery)"
+    return Judged(assessment(), [PAIN] if holds else [], 0, None, score, holds, reason)
 
 
 @pytest.mark.parametrize(
-    ("fits", "kept"),
-    [([45, 70, 73], 1), ([73, 45, 70], 2), ([80, 60], 1), ([50], 0), ([70, 70, 20], 0)],
+    ("scores", "status", "priority", "reason"),
+    [
+        ([59], "rejected", None, "score 59 is below 60"),
+        ([60], "qualified", "C", "Document intake"),
+        ([70], "qualified", "B", "Document intake"),
+        ([80], "qualified", "A", "Document intake"),
+    ],
 )
-def test_the_middle_answer_is_kept_and_of_two_the_lower(fits: list[int], kept: int) -> None:
-    assert middle_index(fits) == kept
+def test_one_answer_is_graded_by_its_score(
+    profile: Profile, scores: list[int], status: str, priority: str | None, reason: str
+) -> None:
+    verdict = combine([judged(score) for score in scores], profile=profile)
+    assert (verdict.status, verdict.priority) == (status, priority)
+    assert reason in verdict.reason
+
+
+@pytest.mark.parametrize(
+    ("scores", "score", "shown"),
+    [
+        ([45, 78, 75], 75, 2),
+        ([78, 45, 75], 75, 2),
+        ([85, 65], 65, 1),
+        ([50], 50, 0),
+        ([70, 70, 20], 70, 0),
+    ],
+)
+def test_the_score_is_the_middle_one_and_of_two_the_lower(
+    profile: Profile, scores: list[int], score: int, shown: int
+) -> None:
+    verdict = combine([judged(each) for each in scores], profile=profile)
+    assert (verdict.score, verdict.shown) == (score, shown)
 
 
 @given(st.lists(st.integers(min_value=0, max_value=100), min_size=1, max_size=5))
-def test_the_kept_fit_is_the_lower_median(fits: list[int]) -> None:
-    assert fits[middle_index(fits)] == sorted(fits)[(len(fits) - 1) // 2]
+def test_the_score_is_the_lower_median_of_the_answers(scores: list[int]) -> None:
+    from lead_radar.config import PROFILES_DIR, load_profile
+
+    profile = load_profile(PROFILES_DIR / "automation-agency.yaml")
+    verdict = combine([judged(score) for score in scores], profile=profile)
+    assert verdict.score == sorted(scores)[(len(scores) - 1) // 2]
 
 
-def test_no_answers_leave_nothing_to_keep() -> None:
+def test_one_answer_that_does_not_hold_does_not_decide(profile: Profile) -> None:
+    verdict = combine([judged(69), judged(82, holds=False), judged(82)], profile=profile)
+    assert (verdict.status, verdict.priority, verdict.score) == ("qualified", "A", 82)
+    assert (verdict.shown, verdict.held) == (2, 2)
+
+
+def test_most_answers_must_hold_and_the_rejection_says_why(profile: Profile) -> None:
+    verdict = combine(
+        [judged(85), judged(78, holds=False), judged(40, holds=False)], profile=profile
+    )
+    assert (verdict.status, verdict.score, verdict.held, verdict.shown) == ("rejected", 78, 1, 1)
+    assert verdict.reason == "not the kind of firm the profile is for (a bakery)"
+    of_two = combine([judged(90), judged(90, holds=False)], profile=profile)
+    assert (of_two.status, of_two.held) == ("rejected", 1)
+
+
+def test_no_answers_leave_nothing_to_decide(profile: Profile) -> None:
     with pytest.raises(ValueError, match="no answers"):
-        middle_index([])
+        combine([], profile=profile)
+
+
+@pytest.mark.parametrize(
+    ("previous", "score", "grade", "kept"),
+    [
+        (None, 82, "A", False),
+        ("A", 82, "A", False),
+        ("B", 84, "B", True),
+        ("B", 85, "A", False),
+        ("B", 65, "B", True),
+        ("B", 64, "C", False),
+        ("A", 75, "A", True),
+        ("A", 74, "B", False),
+        ("C", 74, "C", True),
+        ("C", 75, "B", False),
+        ("C", 90, "A", False),
+    ],
+)
+def test_a_grade_is_kept_until_the_score_is_the_margin_past_its_band(
+    profile: Profile, previous: str | None, score: int, grade: str, kept: bool
+) -> None:
+    # The profile's lines are at 70 and 80 with a margin of 5.
+    assert keep_grade(previous, score, profile.scoring) == (grade, kept)  # type: ignore[arg-type]
+
+
+def test_a_kept_grade_comes_back_from_the_whole_decision(profile: Profile) -> None:
+    verdict = combine([judged(82)], profile=profile, previous="B")
+    assert (verdict.priority, verdict.grade_kept) == ("B", True)
+
+
+@given(st.integers(min_value=60, max_value=100))
+def test_without_a_last_grade_the_grade_is_the_scores(score: int) -> None:
+    from lead_radar.config import PROFILES_DIR, load_profile
+
+    rules = load_profile(PROFILES_DIR / "automation-agency.yaml").scoring
+    assert keep_grade(None, score, rules) == (grade_for(score, rules), False)

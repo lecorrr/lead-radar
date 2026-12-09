@@ -97,6 +97,23 @@ def test_a_review_shows_every_answers_fit_and_a_lead_that_no_longer_qualifies() 
     assert "no longer qualified: 1, taken out of the sales list" in text
 
 
+def test_a_review_shows_every_answers_score_kept_grades_and_split_answers() -> None:
+    results = (
+        result("kept.ua", "qualified", "Routine reports: x", score=82, priority="B",
+               model_fit=82, model_fits=[80, 82, 84], model_scores=[80, 82, 84],
+               reasons_held=3, grade_kept=True),
+        result("split.ua", "qualified", "Document intake: x", score=82, priority="A",
+               model_fit=82, model_fits=[69, 82, 82], model_scores=[69, 82, 82], reasons_held=2),
+    )  # fmt: skip
+    text = format_review(RunReview("n8n-20", results, fits={}, calls=()))
+    assert "[B  82, grade kept] Kept | kept.ua | law firm" in text
+    assert "score 82 (answers 80, 82, 84) | Routine reports: x" in text
+    assert "score 82 (answers 69, 82, 82), reasons held in 2 of 3 | Document intake: x" in text
+    assert "spread of a firm's answers: median 8.5, widest 13 (Split)" in text
+    assert "grades kept from the last check, the score within the margin: 1" in text
+    assert "score of the qualified: lowest 82, median 82, highest 82" in text
+
+
 def test_a_comparison_names_the_changed_decisions_grades_and_scores() -> None:
     def run(run_id: str, *results: LeadResult) -> RunReview:
         return RunReview(run_id, results, fits={}, calls=())
@@ -111,7 +128,7 @@ def test_a_comparison_names_the_changed_decisions_grades_and_scores() -> None:
     )
     new = run(
         "n8n-9",
-        result("same.ua", "qualified", "x", score=84, priority="A"),
+        result("same.ua", "qualified", "x", score=78, priority="A", grade_kept=True),
         result("down.ua", "qualified", "x", score=75, priority="B"),
         result("flip.ua", "rejected", "x"),
         result("dead.ua", "rejected", "x", site_error="unreachable"),
@@ -120,9 +137,9 @@ def test_a_comparison_names_the_changed_decisions_grades_and_scores() -> None:
         "n8n-7 -> n8n-9: 4 firms in both runs",
         "decisions: 3 the same, 1 changed",
         "  B 70 -> rejected: Flip | flip.ua",
-        "grades: 1 of the 2 firms qualified in both kept their grade, 1 changed",
+        "grades: 1 of the 2 firms qualified in both kept their grade (1 by the margin), 1 changed",
         "  A 86 -> B 75: Down",
-        "scores of the firms qualified in both: median change 6.5, largest 11 (Down 86 -> 75)",
+        "scores of the firms qualified in both: median change 9.5, largest 11 (Down 86 -> 75)",
         "only in n8n-7: 1; only in n8n-9: 0",
     ]
 

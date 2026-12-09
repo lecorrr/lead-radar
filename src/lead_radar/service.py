@@ -1,9 +1,10 @@
 """Qualifies a batch of candidate firms: one LeadResult per candidate, in the order given.
 
 Per firm: skip what was checked recently, is on the do-not-contact list or has no website; read
-the website; let code find the signals; ask the model; keep what survives the checks; decide;
-store. Firms run concurrently up to a limit, each within a deadline. A retried batch of the same
-run gets the stored results back instead of a second check.
+the website; let code find the signals; ask the model a few times at once; judge each answer by
+what survives the checks; decide from all of them; store. Firms run concurrently up to a limit,
+each within a deadline. A retried batch of the same run gets the stored results back instead of
+a second check.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from lead_radar.contracts import (
     ModelError,
     ModelReply,
     PageText,
+    Priority,
     Profile,
     QualifyRequest,
     QualifyResponse,
@@ -38,16 +40,14 @@ from lead_radar.qualify import (
     AnswerError,
     WebsiteError,
     check_opener,
+    combine,
     contact_email,
     contact_phone,
-    decide,
-    ground_pains,
     is_reachable,
-    middle_index,
+    judge_answer,
     missing_required_signal,
     parse_answer,
     parse_website,
-    score_firm,
 )
 from lead_radar.signals import page_text, parse_page, read_signals, site_key
 from lead_radar.store import CallOutcome, ModelCall, StoredFirm
@@ -56,7 +56,9 @@ log = logging.getLogger(__name__)
 
 
 class Website(Protocol):
-    async def read(self, url: str) -> Site: ...
+    async def read(self, url: str, *, languages: Sequence[str] = ()) -> Site:
+        """The site's pages; `languages` are the versions to ask for, the first preferred."""
+        ...
 
 
 class Model(Protocol):
@@ -258,7 +260,7 @@ class Qualifier:
     async def _read_and_assess(self, firm: _Firm, url: str) -> LeadResult:
         profile = firm.profile
         try:
-            site = await self._website.read(url)
+            site = await self._website.read(url, languages=tuple(profile.opener_fallback))
         except SiteError as error:
             reason = _SITE_REASONS[error.kind].format(error=error)
             result = firm.result("rejected", reason, site_error=error.kind)
@@ -281,21 +283,20 @@ class Qualifier:
             signals=signals,
         )
         try:
-            (assessment, reply), fits = await self._assess_middle(firm, dossier)
+            answers = await self._assess_all(firm, dossier)
         except _UnansweredError as error:
             return firm.result("skipped", str(error), website=site.url, signals=signals)
         result = self._judge(
-            firm, site, texts=texts, signals=signals, assessment=assessment, reply=reply,
-            reachable=reachable, fits=fits,
-        )  # fmt: skip
+            firm, site, texts=texts, signals=signals, answers=answers, reachable=reachable
+        )
         return self._save(firm, result, days=profile.recheck_after_days)
 
-    async def _assess_middle(
+    async def _assess_all(
         self, firm: _Firm, dossier: Dossier
-    ) -> tuple[tuple[Assessment, ModelReply], list[int]]:
-        """Ask the model `model_calls` times at once and keep the answer with the middle fit,
-        with every answer's fit. Calls that fail are left out; all failing skips the firm. A
-        deterministic model would repeat itself, so it is asked once."""
+    ) -> list[tuple[Assessment, ModelReply]]:
+        """Ask the model `model_calls` times at once; the answers in call order. Calls that fail
+        are left out; all failing skips the firm. A deterministic model would repeat itself, so
+        it is asked once."""
         calls = 1 if self._model.deterministic else self._model_calls
         outcomes = await asyncio.gather(
             *(self._assess(firm, dossier, call) for call in range(1, calls + 1)),
@@ -312,8 +313,7 @@ class Qualifier:
                 answers.append(outcome)
         if not answers:
             raise unanswered[0]
-        fits = [assessment.fit_score for assessment, _ in answers]
-        return answers[middle_index(fits)], fits
+        return answers
 
     async def _assess(
         self, firm: _Firm, dossier: Dossier, call: int
@@ -343,17 +343,22 @@ class Qualifier:
         *,
         texts: Sequence[PageText],
         signals: Signals,
-        assessment: Assessment,
-        reply: ModelReply,
+        answers: Sequence[tuple[Assessment, ModelReply]],
         reachable: bool,
-        fits: Sequence[int],
     ) -> LeadResult:
+        """Judge each answer on its own, decide from all of them, and show the answer nearest
+        the decision."""
         profile = firm.profile
+        judged = [
+            judge_answer(assessment, texts=texts, reachable=reachable, profile=profile)
+            for assessment, _ in answers
+        ]
+        verdict = combine(judged, profile=profile, previous=self._last_grade(firm))
+        shown = judged[verdict.shown]
+        assessment, reply = answers[verdict.shown]
         flags: list[str] = []
-        pains, dropped = ground_pains(assessment.pains, texts)
-        if dropped:
-            flags.append(f"{dropped} reason(s) dropped: the quote is not on the website")
-        pitch = profile.find_pitch(assessment.pitch)
+        if shown.unbacked:
+            flags.append(f"{shown.unbacked} reason(s) dropped: the quote is not on the website")
         opener, opener_flag = check_opener(
             assessment.opener,
             name=firm.candidate.name,
@@ -362,18 +367,23 @@ class Qualifier:
         )
         if opener_flag is not None:
             flags.append(opener_flag)
-        score = score_firm(assessment, reachable=reachable, profile=profile)
-        decision = decide(assessment, pains=pains, pitch=pitch, score=score, profile=profile)
+        if 0 < verdict.held < len(judged):
+            flags.append(f"the reasons held in {verdict.held} of {len(judged)} answers")
+        if verdict.grade_kept:
+            flags.append(
+                f"grade {verdict.priority} kept from the last check: the score {verdict.score} "
+                f"is within {profile.scoring.grade_margin} points of that grade"
+            )
         return firm.result(
-            decision.status,
-            decision.reason,
-            score=decision.score,
-            priority=decision.priority,
+            verdict.status,
+            verdict.reason,
+            score=verdict.score,
+            priority=verdict.priority,
             firm_type=assessment.firm_type,
             size=assessment.size,
-            pains=pains,
-            pitch=pitch.id if pitch is not None else None,
-            pitch_label=pitch.label if pitch is not None else None,
+            pains=shown.pains,
+            pitch=shown.pitch.id if shown.pitch is not None else None,
+            pitch_label=shown.pitch.label if shown.pitch is not None else None,
             opener=opener,
             language=assessment.language,
             website=site.url,
@@ -384,8 +394,23 @@ class Qualifier:
             model=reply.model,
             prompt_version=reply.prompt_version,
             model_fit=assessment.fit_score,
-            model_fits=list(fits),
+            model_fits=[each.fit_score for each, _ in answers],
+            model_scores=[each.score for each in judged],
+            reasons_held=verdict.held,
+            grade_kept=verdict.grade_kept,
+            grade_lines=profile.scoring.lines if verdict.status == "qualified" else None,
         )
+
+    def _last_grade(self, firm: _Firm) -> Priority | None:
+        """The grade of the firm's last check, if it qualified then under the profile's present
+        lines. The margin is for the model's noise: after a line is moved, the grades start
+        again from the scores, so the change shows at once."""
+        stored = self._store.find(firm.profile.name, firm.key)
+        if stored is None or stored.result.status != "qualified":
+            return None
+        if stored.result.grade_lines != firm.profile.scoring.lines:
+            return None
+        return stored.result.priority
 
     def _save(self, firm: _Firm, result: LeadResult, *, days: int) -> LeadResult:
         """Store a decision; a firm that qualified on its last check and is rejected now is

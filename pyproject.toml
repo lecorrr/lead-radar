@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lead-radar"
-version = "0.3.0"
+version = "0.4.0"
 description = "Finds professional-services firms worth contacting for an AI automation agency: open map data in, qualified leads with quoted reasons out, run by n8n."
 readme = "README.md"
 requires-python = ">=3.12"

@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.4.0 (2026-12-09)
+
+Two runs of 0.3.0 on the same 40 Kyiv firms changed 2 decisions and 6 grades, no better than
+one answer per firm. The 196 stored answers of three runs showed why (docs/DECISIONS.md, 4),
+and the rule below was chosen by replaying them: on the same two runs it gives 1 decision and
+2 grades changed.
+
+- Every answer is checked and scored on its own, and the firm's decision comes from all of
+  them: the score is the middle of the answers' scores (of two, the lower), and most answers
+  must find that the firm fits, offer a pitch and back a reason with a quote. Before, the
+  answer with the middle fit decided alone, so its size was never compared, and an A lead was
+  dropped because that one answer quoted two words, too few to count as evidence.
+- A firm graded before keeps its grade until its score is `grade_margin` points past that
+  grade's band (5 in both profiles; a new required setting under `scoring`): a B stays a B
+  from 65 to 84. The margin is for the model's noise, so it holds only while the profile's
+  lines stay as they were: after a line moves, the grades start again from the scores, and
+  raising `priority_a_at` shows at once. A result marks a kept grade and the lines it was
+  given under; `lead-radar review` shows it, and `compare` counts the grades held by the margin.
+- Websites are asked for the profile's languages in order (`Accept-Language: uk, ru;q=0.9,
+  en;q=0.8`): a site answered in Ukrainian on two runs and in Russian on the third, and the
+  model read different text.
+- A result carries every answer's score and how many answers held; the review shows a firm's
+  score with each answer's score, says when not all answers held, and sums up the qualified
+  firms by score, which is what the lines are compared with.
+- The Telegram summary counts the cleared rows apart from the leads written: "0 new, 16
+  updated, 2 cleared (no longer qualify)" instead of "0 new, 18 updated; 2 no longer qualify",
+  which read like 20 rows.
+
 ## 0.3.0 (2026-12-09)
 
 From three runs of the same 40 Kyiv firms: between the last two, 2 of the 28 firms the model

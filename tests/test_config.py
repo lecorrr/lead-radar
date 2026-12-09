@@ -37,22 +37,29 @@ def test_the_shipped_profiles_load_with_openers_in_ukrainian_russian_and_english
         assert list(profile.opener_fallback) == ["uk", "ru", "en"], profile.name
 
 
+def scoring(**overrides: object) -> dict[str, object]:
+    values: dict[str, object] = {
+        "qualify_at": 60,
+        "priority_b_at": 70,
+        "priority_a_at": 80,
+        "grade_margin": 5,
+        "no_contact_penalty": 0,
+        "size": {"solo": 0, "small": 0, "medium": 0, "large": 0, "unknown": 0},
+    }
+    values.update(overrides)
+    return values
+
+
 @pytest.mark.parametrize(
     ("changes", "problem"),
     [
         ({"unknown_key": 1}, "unknown_key"),
+        ({"scoring": scoring(qualify_at=90)}, "qualify_at <= priority_b_at"),
         (
-            {
-                "scoring": {
-                    "qualify_at": 90,
-                    "priority_b_at": 70,
-                    "priority_a_at": 80,
-                    "no_contact_penalty": 0,
-                    "size": {"solo": 0, "small": 0, "medium": 0, "large": 0, "unknown": 0},
-                }
-            },
-            "qualify_at <= priority_b_at",
+            {"scoring": scoring(grade_margin=10)},
+            "grade_margin must be smaller than each grade band",
         ),
+        ({"scoring": scoring(grade_margin=-1)}, "grade_margin"),
         ({"opener_fallback": {"uk": "Привіт {firm}"}}, "needs an 'en' text"),
         ({"opener_fallback": {"en": "Hello {firm}"}}, "only the {name} placeholder"),
         ({"opener_fallback": {"en": "Hello", "ukr": "Привіт"}}, "a two-letter language code"),

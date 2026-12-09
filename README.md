@@ -19,14 +19,15 @@ The domain is a profile, a YAML file: the same engine finds leads for a recruiti
   so a whole city is covered over a few weeks.
 - **Reads each firm's own website**, politely: robots.txt first, the home page and at most two
   more pages (careers first, then about, services, contacts), public addresses only, 10 s and
-  1.5 MB per page.
+  1.5 MB per page, asking for the Ukrainian version first.
 - **Lets code find the facts**: role mailboxes such as info@ (a personal address is never kept),
   phones, a contact form, a client portal, a careers page, a chat widget.
-- **Asks a model three times per firm and keeps the middle answer**, each held to a JSON
-  schema: does it fit, how well (0 to 100), why (with quotes), which service to offer, and an
-  opener in the site's language: Ukrainian, Russian or English, and English for a site in any
-  other. One answer was too noisy: two runs of the same 40 firms gave 5 of 17 leads another
-  grade.
+- **Asks a model three times per firm and decides from all three answers**, each held to a
+  JSON schema: does it fit, how well (0 to 100), why (with quotes), which service to offer, and
+  an opener in the site's language: Ukrainian, Russian or English, and English for a site in
+  any other. The firm gets the middle score, most answers must back the lead, and a grade
+  changes only when the score is 5 points past its band. Replayed on the answers of live runs,
+  this cut the grade changes between two runs from about 6 to about 1.
 - **Keeps only what checks out.** A reason survives only if its quote is on the site. The pitch
   must be one the profile offers. An opener with a link, an email, a phone number or a price is
   replaced. Code makes the score and the decision: the model's fit, moved only by the firm's
@@ -46,8 +47,8 @@ n8n, every Monday 07:40 (or "Run now")
   Config ─► lead-radar /api/v1/firms: the city's firms with a website, from the map file
   ─► 8 firms per call ─► lead-radar /api/v1/qualify
                            skip (seen, do-not-contact, no site) ─► read the site ─► signals
-                           ─► model, 3 answers, the middle one kept ─► checks ─► score
-                           ─► decision
+                           ─► model, 3 answers ─► each checked and scored
+                           ─► decision: the middle score, if most answers back the lead
   ─► qualified, and leads that no longer qualify ─► Airtable upsert, 10 per call
   ─► Telegram summary
   any failure ─► error workflow ─► Telegram alert
@@ -154,13 +155,14 @@ weekly run always gets a fresh copy).
 
 | `LEAD_RADAR_MODEL` | | |
 |---|---|---|
-| `openai` (default) | `gpt-6-luna` through the Responses API, strict JSON schema, nothing stored at OpenAI | measured on 28 firms in Kyiv on 6 December 2026: about 3,500 tokens in and 380 out per answer, $0.00053 an answer; at three answers a firm, about $0.0016 a firm, $1.60 per 1,000 (estimate) |
+| `openai` (default) | `gpt-6-luna` through the Responses API, strict JSON schema, nothing stored at OpenAI | measured on 28 firms in Kyiv on 9 December 2026, three answers a firm: about 3,450 tokens in and 350 out per answer, $0.0016 a firm, $1.56 per 1,000 firms |
 | `ollama` | a local model, default `gemma4:12b` (about 8 GB of VRAM) | free; nothing leaves the machine |
 | `baseline` | rules and no model: keyword hits pick the pitch, site sentences are the reasons | free; the score a model has to beat |
 
-`LEAD_RADAR_MODEL_CALLS` (default 3, at most 5) is how many answers the model gives per firm;
-the one with the middle fit is kept, and of two the lower. Ollama runs at temperature 0 and the
-rules never vary, so both are asked once.
+`LEAD_RADAR_MODEL_CALLS` (default 3, at most 5) is how many answers the model gives per firm.
+Each answer is checked and scored on its own; the firm gets the middle score (of two, the
+lower), and most answers must find that it fits, with a pitch and a reason backed by a quote.
+Ollama runs at temperature 0 and the rules never vary, so both are asked once.
 
 ### A local model
 
@@ -261,6 +263,17 @@ down. The model cost $0.0152 for 28 calls, as before. A third run two and a half
 decision, and 5 of the 17 that qualified both times changed grade, the scores moving 2
 points in the middle case and up to 20. That is why 0.3.0 asks three times per firm.
 
+0.3.0 kept the answer with the middle fit, and two runs of the same firms (9 December) changed
+as much as before: 2 decisions and 6 grades. The stored answers showed why. 26 of the 28
+websites gave the model exactly the same text both times, so the moves came from the model: a
+firm's three answers differed by 5 points in the middle case and up to 18, and several firms
+sit on a grade line. One A lead was dropped because the answer with the middle fit quoted only
+two words, which never count as evidence, while the other two backed it. And one site answered
+in Russian on the second run, after Ukrainian on the first. 0.4.0 judges every answer, keeps a
+grade until the score is 5 points past its band, and asks sites for the Ukrainian version
+first. Replayed through the new code on those two runs' answers, they would have differed in 1
+decision and 2 grades; [docs/DECISIONS.md](docs/DECISIONS.md) has the method.
+
 ## Data and the rules it keeps
 
 - **OpenStreetMap** data is open under the ODbL: use is free with the attribution
@@ -292,10 +305,13 @@ points in the middle case and up to 20. That is why 0.3.0 asks three times per f
 - The model's fit for the firms that qualify is mostly 80 or more (68 to 91, median 82, on
   the first map run), so most leads come out A. `priority_a_at` in the profile sets where A
   starts; 85 would have made 5 of those 16 an A.
-- One answer per firm was a noisy judge (see "Checking a live run"). The middle of three
-  answers is not moved by one outlier, but how much steadier it makes the decisions on live
-  firms is not measured yet: run the same firms twice with `lead-radar recheck` between, then
-  read `lead-radar compare`.
+- The model's score for the same website still moves a few points from run to run. The margin
+  stops grades from flickering, but a firm whose score moves 5 points past a line changes grade,
+  and one the answers split on can change decision. A kept grade can sit up to 5 points outside
+  its band, such as a B at 82; the review marks it "grade kept". Moving a line in the profile
+  starts the grades again from the scores, so the change shows at once. The 0.4.0 numbers come
+  from replaying stored answers: two live runs with `lead-radar recheck` between, then
+  `lead-radar compare`, measure them.
 - Websites on the map go stale: on the first map run in Kyiv, 9 of 37 did not answer (5
   failed name lookups, 2 broken certificates, a server error and a refusal). A site that https
   cannot reach is tried once over plain http; the summary counts the ones that still did not

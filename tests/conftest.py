@@ -10,7 +10,7 @@ import pytest
 from lead_radar.config import PROFILES_DIR, PROJECT_ROOT, load_profiles
 from lead_radar.contracts import Candidate, Profile
 from lead_radar.llm import BaselineModel
-from lead_radar.service import Model, Qualifier
+from lead_radar.service import Model, Qualifier, Website
 from lead_radar.store import SqliteStore
 from lead_radar.website import SiteReader, fixture_resolver, fixture_transport
 
@@ -66,7 +66,7 @@ class Clock:
 
 def make_qualifier(
     profiles: dict[str, Profile],
-    reader: SiteReader,
+    reader: Website,
     store: SqliteStore,
     *,
     model: Model | None = None,

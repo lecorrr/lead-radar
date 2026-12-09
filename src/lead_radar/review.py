@@ -39,6 +39,8 @@ def _order(result: LeadResult) -> tuple[int, int, int]:
 def _firm_lines(result: LeadResult, fit: int | None) -> list[str]:
     if result.status == "qualified":
         head = f"{result.priority} {result.score if result.score is not None else '-':>3}"
+        if result.grade_kept:
+            head += ", grade kept"
     elif result.site_error is not None:
         head = f"site {result.site_error}"
     else:
@@ -48,11 +50,8 @@ def _firm_lines(result: LeadResult, fit: int | None) -> list[str]:
     lines = [f"[{head}] {result.name} | {result.key} | {result.category_label or result.category}"]
     if result.site_error is not None:
         return [*lines, f"    {_short(result.reason, 110)}"]
-    fit_text = "-" if fit is None else str(fit)
-    if len(result.model_fits) > 1:
-        fit_text += f" (answers {', '.join(str(each) for each in result.model_fits)})"
     lines.append(
-        f"    size {result.size or '-'} | model fit {fit_text} | {_short(result.reason, 90)}"
+        f"    size {result.size or '-'} | {_answers(result, fit)} | {_short(result.reason, 90)}"
     )
     lines.extend(
         f"    why: {_short(pain.text, 80)} «{_short(pain.evidence, 70)}»"
@@ -61,6 +60,22 @@ def _firm_lines(result: LeadResult, fit: int | None) -> list[str]:
     if result.status == "qualified" and result.opener:
         lines.append(f"    opener: {_short(result.opener, 150)}")
     return lines
+
+
+def _answers(result: LeadResult, fit: int | None) -> str:
+    """The score and each answer's score; runs before 0.4.0 kept only the model's fits."""
+    if not result.model_scores:
+        text = f"model fit {'-' if fit is None else fit}"
+        if len(result.model_fits) > 1:
+            text += f" (answers {', '.join(str(each) for each in result.model_fits)})"
+        return text
+    text = f"score {result.score}"
+    if len(result.model_scores) > 1:
+        text += f" (answers {', '.join(str(each) for each in result.model_scores)})"
+    held = result.reasons_held
+    if held is not None and held < len(result.model_scores):
+        text += f", reasons held in {held} of {len(result.model_scores)}"
+    return text
 
 
 def _summary_lines(review: RunReview) -> list[str]:
@@ -75,16 +90,21 @@ def _summary_lines(review: RunReview) -> list[str]:
         f"  qualified {len(qualified)} (A {priorities['A']}, B {priorities['B']}, "
         f"C {priorities['C']}); rejected {len(review.results) - len(qualified)}{unanswered}",
     ]
-    fits = [fit for result in qualified if (fit := _fit(result, review)) is not None]
-    if fits:
+    if any(result.model_scores for result in qualified):  # since 0.4.0 the score decides
+        label = "score"
+        values = [result.score for result in qualified if result.score is not None]
+    else:
+        label = "model fit"
+        values = [fit for result in qualified if (fit := _fit(result, review)) is not None]
+    if values:
         lines.append(
-            f"  model fit of the qualified: lowest {min(fits)}, "
-            f"median {statistics.median(fits):g}, highest {max(fits)}"
+            f"  {label} of the qualified: lowest {min(values)}, "
+            f"median {statistics.median(values):g}, highest {max(values)}"
         )
     spreads = sorted(
-        (max(result.model_fits) - min(result.model_fits), result.name)
+        (max(answers) - min(answers), result.name)
         for result in review.results
-        if len(result.model_fits) > 1
+        if len(answers := result.model_scores or result.model_fits) > 1
     )
     if spreads:
         widest, name = spreads[-1]
@@ -92,6 +112,9 @@ def _summary_lines(review: RunReview) -> list[str]:
             f"  spread of a firm's answers: median {statistics.median(s for s, _ in spreads):g}, "
             f"widest {widest}" + (f" ({name})" if widest else "")
         )
+    kept = sum(1 for result in review.results if result.grade_kept)
+    if kept:
+        lines.append(f"  grades kept from the last check, the score within the margin: {kept}")
     dropped = sum(1 for result in review.results if result.dropped)
     if dropped:
         lines.append(f"  no longer qualified: {dropped}, taken out of the sales list")
@@ -135,9 +158,11 @@ def compare_runs(old: RunReview, new: RunReview) -> str:
     ]  # fmt: skip
     regraded = [key for key in kept if before[key].priority != after[key].priority]
     if kept:
+        held = sum(1 for key in kept if key not in regraded and after[key].grade_kept)
+        by_margin = f" ({held} by the margin)" if held else ""
         lines.append(
             f"grades: {len(kept) - len(regraded)} of the {len(kept)} firms qualified in both "
-            f"kept their grade, {len(regraded)} changed"
+            f"kept their grade{by_margin}, {len(regraded)} changed"
         )
     else:
         lines.append("grades: no firm qualified in both runs")

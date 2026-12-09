@@ -62,9 +62,15 @@ scoring:
   qualify_at: 60
   priority_b_at: 70
   priority_a_at: 80
+  # A firm keeps its last grade until its score is this many points past the grade's band,
+  # so a score that wavers around a line does not change the grade at every check. Moving one
+  # of the lines above starts the grades again from the scores.
+  grade_margin: 5
   no_contact_penalty: 25
   size: {solo: -25, small: 0, medium: 5, large: -10, unknown: 0}
 # Used when the model's opener breaks a rule (a link, a price, too long). {name} is the firm.
+# The languages, in this order, are also the ones an opener may be written in and the
+# versions of a website asked for, the first preferred.
 opener_fallback:
   uk: >-
     Добрий день! Ми допомагаємо командам на кшталт {name} передати рутинну роботу з документами

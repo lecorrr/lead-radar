@@ -90,7 +90,8 @@ version); everything in Python (loses n8n's visual runs, retries and integration
 ## 4. A fixed pipeline with a few model calls per firm, not an agent
 
 **Chosen:** a fixed pipeline that asks the model three times per firm, at once, with a strict
-JSON schema, and keeps the answer with the middle fit.
+JSON schema. Each answer is checked and scored on its own, the firm's decision comes from all
+three, and a grade changes only when the score is clearly past its line.
 
 **Why:** the steps are known in advance (read, extract, judge), so an agent would add cost,
 time and ways to fail without adding judgement. Rules handle what rules can (contacts, careers
@@ -100,17 +101,62 @@ offer, how to open). The rules alone are kept as a baseline the model has to bea
 **Why three calls:** until 0.2.4 it was one call. Three runs of the same 40 Kyiv firms showed
 that one answer is a noisy judge: between the last two, 2 of the 28 firms the model judged
 changed decision and 5 of the 17 that qualified both times changed grade; one firm was turned
-down, then B 70, then turned down again, and one score moved 20 points. The middle of three
-answers is not moved by a single outlier, and keeping one whole answer, rather than averaging
-fits, keeps its reasons, pitch and opener consistent with its fit. It triples the model's cost
-(about $0.0016 a firm, an estimate); the time should grow far less, since the calls run
-together, but that is not measured on live firms yet.
+down, then B 70, then turned down again, and one score moved 20 points. Three calls cost
+$0.0016 a firm (measured: $0.044 for the 28 firms a run judges), and since they run together
+a run of 40 firms took 38 to 41 seconds instead of 34 to 38.
 
-**Considered:** a lower sampling temperature (the service gives `gpt-6-luna` a reasoning
-effort, not a temperature; Ollama already runs at 0 and is asked once); marking firms near a threshold for a
-person (it flags the problem but leaves the grade as noisy as before); averaging the fits
-(a fit with no answer behind it). How much steadier the middle answer is on live firms is the
-next measurement: `lead-radar recheck`, a second run, `lead-radar compare`.
+**What three answers alone did (0.3.0).** 0.3.0 kept the answer with the middle fit. Two runs
+of the same firms on 9 December changed 2 decisions and 6 grades, no better than one answer.
+The 196 stored answers of three runs showed why:
+
+- 25 of the 28 websites gave the model exactly the same text on every run (the same number of
+  input tokens in every call), so the moves came from the model. A firm's three answers differed by 5 points
+  in the middle case and by up to 18.
+- The middle answer was picked by its fit alone, but the decision also rests on its quotes and
+  its size. One A lead was dropped because that answer quoted only two words, which never
+  count as evidence, while the other two answers backed it. Size moves a score by −25 to +5,
+  and only the kept answer's size counted.
+- Several firms' scores sit on a grade line, where any noise moves the grade: one firm's three
+  answers ranged from 74 to 84 around the A line at 80.
+- Two sites switched between their Ukrainian and Russian versions from run to run, so the
+  model read different text.
+
+**The rule since 0.4.0:** each answer is checked and scored on its own; the firm's score is the
+middle score (of two, the lower); most answers must hold, that is, find that the firm fits,
+offer a pitch and back a reason with a quote; a firm graded before keeps its grade until the
+score is `grade_margin` (5) points past that grade's band, as long as the profile's lines have
+not moved since (the margin is for the model's noise, not for a deliberate change); websites
+are asked for the profile's languages in order.
+
+**How it was chosen:** by replaying the stored answers offline before writing the code. The
+replay of 0.3.0's rule reproduced all 84 stored decisions, scores and grades, and the 2 and 6
+changes `lead-radar compare` reported. Then, for 27 of the 28 firms (all but the site that
+changed language between the two runs), every way of splitting a firm's seven answers into two
+runs of three gives the changes to expect between two runs:
+
+| Rule | Decisions changed | Grades changed |
+|---|---|---|
+| One answer | 1.2 | 6.5 |
+| Three answers, the middle fit (0.3.0) | 0.6 | 5.9 |
+| Three answers, the middle score, most must hold | 0.6 | 5.9 |
+| The same with a 5-point margin before a grade changes (0.4.0) | 0.6 | 1.2 |
+| One answer with the margin | 1.2 | 2.5 |
+
+The margin does most of the work on grades: 4 points gave 2.0, 5 gave 1.2 and 6 gave 1.1, so
+5, half a band, is where more margin stops paying. The middle score and the majority matter in
+the rarer cases, like the dropped A lead, which the new rule keeps. Run through the new code,
+the two 9 December runs would have differed in 1 decision and 2 grades instead of 2 and 6.
+These numbers come from the same answers the rule was chosen on; two new live runs are the
+check.
+
+**Considered:** more answers per firm (each costs as much again, and none helps a firm whose
+score sits on a line); averaging the fits (a fit with no answer behind it); pooling a firm's
+answers across runs while its website text is unchanged (needs a fingerprint of the text, and
+the margin got most of the gain without it); asking the model narrower yes-or-no questions and
+letting code add up the score (likely the real cure for a noisy 0 to 100 fit, but a new prompt
+and a new eval); a lower sampling temperature (the service gives `gpt-6-luna` a reasoning
+effort, not a temperature; Ollama already runs at 0 and is asked once); marking firms near a
+line for a person (it shows the problem but leaves the grade as noisy).
 
 ## 5. The model proposes, code decides
 

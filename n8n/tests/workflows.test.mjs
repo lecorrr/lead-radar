@@ -202,14 +202,23 @@ test('the digest counts, sums Airtable answers and lists the best leads, escaped
   assert.match(text, /1 firm\(s\) could not be assessed/);
 });
 
-test('the digest says how many leads no longer qualify, even when none qualified', () => {
-  const text = digest(
-    [{ status: 'rejected', reason: 'score 40 is below 60', dropped: true }],
-    [{ records: [], createdRecords: [], updatedRecords: ['rec1'] }],
+test('the digest says how many rows were cleared, apart from the leads written', () => {
+  const row = (id, key) => ({ id, fields: { 'Lead key': key } });
+  const gone = (key) => ({ key, status: 'rejected', reason: 'score 40 is below 60', dropped: true });
+  const alone = digest([gone('gone.ua')], [{ records: [row('rec1', 'gone.ua')], createdRecords: [], updatedRecords: ['rec1'] }]);
+  assert.match(alone, /0 qualified \(A 0 · B 0 · C 0\), 1 rejected, 0 skipped\./);
+  assert.match(alone, /Airtable: 0 new, 0 updated, 1 cleared \(no longer qualifies\)\./);
+  assert.doesNotMatch(alone, /Best leads/);
+  // Seen in a real run as "0 new, 18 updated; 2 no longer qualify", which reads like 20 rows.
+  const mixed = digest(
+    [lead({ key: 'new.ua' }), lead({ key: 'kept.ua' }), gone('gone.ua'), gone('also-gone.ua')],
+    [{
+      records: [row('rec1', 'new.ua'), row('rec2', 'kept.ua'), row('rec3', 'gone.ua'), row('rec4', 'also-gone.ua')],
+      createdRecords: ['rec1'],
+      updatedRecords: ['rec2', 'rec3', 'rec4'],
+    }],
   );
-  assert.match(text, /0 qualified \(A 0 · B 0 · C 0\), 1 rejected, 0 skipped\./);
-  assert.match(text, /Airtable: 0 new, 1 updated; 1 no longer qualifies\./);
-  assert.doesNotMatch(text, /Best leads/);
+  assert.match(mixed, /Airtable: 1 new, 1 updated, 2 cleared \(no longer qualify\)\./);
 });
 
 test('the digest counts the websites that did not answer among the rejected', () => {
