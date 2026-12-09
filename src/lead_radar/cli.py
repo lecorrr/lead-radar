@@ -10,6 +10,7 @@ import sys
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from lead_radar import __version__
 from lead_radar.airtable import AirtableError, airtable_client, setup_table
@@ -29,18 +30,21 @@ from lead_radar.contracts import (
     Profile,
     QualifyRequest,
     QualifyResponse,
+    RunReview,
 )
 from lead_radar.evaluation import CASES_FILE, format_report, load_cases, run_eval, save_report
 from lead_radar.n8n import write_setup_files
 from lead_radar.osm import AreaError
 from lead_radar.osm_extract import MapError
 from lead_radar.qualify import WebsiteError, parse_website
-from lead_radar.review import format_review
+from lead_radar.review import compare_runs, format_review
 from lead_radar.signals import site_key
 from lead_radar.store import SqliteStore
 from lead_radar.wiring import doctor, open_firm_finder, open_qualifier
 
 MODELS = ("openai", "ollama", "baseline")
+if TYPE_CHECKING:  # what add_subparsers returns; typeshed alone makes it generic
+    _Commands = argparse._SubParsersAction[argparse.ArgumentParser]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -91,24 +95,8 @@ def _parser() -> argparse.ArgumentParser:
     evaluate.add_argument("--cases", type=Path, default=CASES_FILE)
     evaluate.set_defaults(handler=_eval)
 
-    dnc = commands.add_parser("dnc", help="the do-not-contact list")
-    dnc_commands = dnc.add_subparsers(required=True, metavar="action")
-    dnc_add = dnc_commands.add_parser("add", help="never check or list this site again")
-    dnc_add.add_argument("site", help="a domain or website address")
-    dnc_add.add_argument("--note", default="")
-    dnc_add.set_defaults(handler=_dnc_add)
-    dnc_remove = dnc_commands.add_parser("remove", help="take a site off the list")
-    dnc_remove.add_argument("site")
-    dnc_remove.set_defaults(handler=_dnc_remove)
-    dnc_commands.add_parser("list", help="show the list").set_defaults(handler=_dnc_list)
-
-    review = commands.add_parser(
-        "review", help="every decision of a run, with the model's own fit and the cost"
-    )
-    review.add_argument(
-        "--run", dest="run_id", default=None, help="a run id; the latest by default"
-    )
-    review.set_defaults(handler=_review)
+    _add_dnc(commands)
+    _add_run_commands(commands)
     commands.add_parser("doctor", help="check settings, model, database").set_defaults(
         handler=_doctor
     )
@@ -129,6 +117,46 @@ def _parser() -> argparse.ArgumentParser:
     )  # fmt: skip
     files.set_defaults(handler=_n8n_files)
     return parser
+
+
+def _add_dnc(commands: _Commands) -> None:
+    dnc = commands.add_parser("dnc", help="the do-not-contact list")
+    dnc_commands = dnc.add_subparsers(required=True, metavar="action")
+    dnc_add = dnc_commands.add_parser("add", help="never check or list this site again")
+    dnc_add.add_argument("site", help="a domain or website address")
+    dnc_add.add_argument("--note", default="")
+    dnc_add.set_defaults(handler=_dnc_add)
+    dnc_remove = dnc_commands.add_parser("remove", help="take a site off the list")
+    dnc_remove.add_argument("site")
+    dnc_remove.set_defaults(handler=_dnc_remove)
+    dnc_commands.add_parser("list", help="show the list").set_defaults(handler=_dnc_list)
+
+
+def _add_run_commands(commands: _Commands) -> None:
+    review = commands.add_parser(
+        "review", help="every decision of a run, with the model's own fit and the cost"
+    )
+    review.add_argument(
+        "--run", dest="run_id", default=None, help="a run id; the latest by default"
+    )
+    review.set_defaults(handler=_review)
+
+    compare = commands.add_parser(
+        "compare", help="what changed between two runs of the same firms: decisions, grades, scores"
+    )
+    compare.add_argument(
+        "runs",
+        nargs="*",
+        metavar="RUN",
+        help="the older run id, then the newer; the latest two by default",
+    )
+    compare.set_defaults(handler=_compare)
+
+    recheck = commands.add_parser(
+        "recheck", help="check the stored firms again on the next run, keeping their history"
+    )
+    recheck.add_argument("--profile", help="only this profile's firms")
+    recheck.set_defaults(handler=_recheck)
 
 
 def _port(value: str) -> int:
@@ -309,6 +337,44 @@ def _review(args: argparse.Namespace) -> int:
         print(f"lead-radar: {problem} ({settings.db_path})", file=sys.stderr)
         return 1
     print(format_review(review))
+    return 0
+
+
+def _compare(args: argparse.Namespace) -> int:
+    if len(args.runs) not in (0, 2):
+        print(
+            "lead-radar: name two runs, the older first, or none for the latest two",
+            file=sys.stderr,
+        )
+        return 2
+    settings = _settings()
+    store = SqliteStore.open(settings.db_path)
+    try:
+        run_ids = list(args.runs) or store.latest_runs(2)[::-1]
+        reviews = [store.run_review(run_id) for run_id in run_ids]
+    finally:
+        store.close()
+    if len(run_ids) < 2:
+        print(f"lead-radar: fewer than two runs are stored ({settings.db_path})", file=sys.stderr)
+        return 1
+    match reviews:
+        case [RunReview() as old, RunReview() as new]:
+            print(compare_runs(old, new))
+            return 0
+    missing = next(run_id for run_id, review in zip(run_ids, reviews, strict=True) if not review)
+    print(f"lead-radar: run {missing} checked no firms", file=sys.stderr)
+    return 1
+
+
+def _recheck(args: argparse.Namespace) -> int:
+    settings = _settings()
+    store = SqliteStore.open(settings.db_path)
+    try:
+        due = store.make_due(now=datetime.now(tz=UTC), profile=args.profile)
+    finally:
+        store.close()
+    whose = f"of {args.profile} " if args.profile else ""
+    print(f"{due} stored firm(s) {whose}will be checked again on the next run")
     return 0
 
 

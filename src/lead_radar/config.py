@@ -15,6 +15,7 @@ from openai.types.shared import ReasoningEffort
 from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from lead_radar import __version__
 from lead_radar.contracts import Profile
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -53,8 +54,11 @@ class Settings(BaseSettings):
     profiles_dir: Path = PROFILES_DIR
     # A folder of saved websites (evals/sites) read instead of the internet: tests and demos.
     web_fixtures: Path | None = None
-    user_agent: str = "lead-radar/0.1 (+https://github.com/lecorrr/lead-radar)"
+    user_agent: str = f"lead-radar/{__version__} (+https://github.com/lecorrr/lead-radar)"
     concurrency: int = Field(default=4, ge=1, le=16)
+    # How many times the model judges each firm; the answer with the middle fit is kept. One
+    # answer was too noisy: two runs of the same 40 firms gave 5 of 17 firms another grade.
+    model_calls: int = Field(default=3, ge=1, le=5)
     firm_timeout_s: float = Field(default=90.0, gt=0, le=600)
     page_timeout_s: float = Field(default=10.0, gt=0, le=60)
     max_pages: int = Field(default=3, ge=1, le=5)

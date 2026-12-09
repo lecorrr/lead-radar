@@ -54,6 +54,22 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX model_calls_by_run ON model_calls (run_id);
     """,
+    # 0.3.0: every run's decisions are kept (firms holds only the latest per firm), so a past
+    # run can be reviewed and two runs compared; a model call says which of a firm's calls it was.
+    """
+    CREATE TABLE checks (
+        run_id TEXT NOT NULL,
+        profile TEXT NOT NULL,
+        key TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('qualified', 'rejected')),
+        checked_at TEXT NOT NULL,
+        result_json TEXT NOT NULL,
+        PRIMARY KEY (run_id, profile, key)
+    );
+    INSERT INTO checks (run_id, profile, key, status, checked_at, result_json)
+        SELECT run_id, profile, key, status, checked_at, result_json FROM firms;
+    ALTER TABLE model_calls ADD COLUMN call INTEGER NOT NULL DEFAULT 1;
+    """,
 )
 
 CallOutcome = Literal["ok", "invalid", "error"]
@@ -88,6 +104,7 @@ class ModelCall:
     cost_usd: float | None
     answer: str
     created_at: datetime
+    call: int = 1  # which of the firm's calls: 1 to the model_calls setting
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +202,36 @@ class SqliteStore:
                     result.model_dump_json(),
                 ),
             )
+            conn.execute(
+                """
+                INSERT INTO checks (run_id, profile, key, status, checked_at, result_json)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (run_id, profile, key) DO UPDATE SET
+                    status = excluded.status, checked_at = excluded.checked_at,
+                    result_json = excluded.result_json
+                """,
+                (
+                    run_id,
+                    profile,
+                    result.key,
+                    result.status,
+                    result.checked_at.isoformat(),
+                    result.model_dump_json(),
+                ),
+            )
+
+    def make_due(self, *, now: datetime, profile: str | None = None) -> int:
+        """Let the next run check stored firms again, all of them or one profile's, keeping
+        their history and the do-not-contact list. Returns how many firms became due."""
+        with self._transaction() as conn:
+            if profile is None:
+                cursor = conn.execute("UPDATE firms SET recheck_after = ?", (now.isoformat(),))
+            else:
+                cursor = conn.execute(
+                    "UPDATE firms SET recheck_after = ? WHERE profile = ?",
+                    (now.isoformat(), profile),
+                )
+        return int(cursor.rowcount)
 
     def is_suppressed(self, *keys: str) -> bool:
         if not keys:
@@ -198,9 +245,10 @@ class SqliteStore:
         return row is not None
 
     def suppress(self, key: str, *, note: str, now: datetime) -> int:
-        """Put a firm on the do-not-contact list and delete what is stored about it.
+        """Put a firm on the do-not-contact list and delete what is stored about it: its latest
+        check, its history and the model's answers about it.
 
-        Returns the number of stored checks deleted.
+        Returns the number of latest checks deleted, one per profile that had checked it.
         """
         with self._transaction() as conn:
             conn.execute(
@@ -209,6 +257,8 @@ class SqliteStore:
                 (key, now.isoformat(), note),
             )
             deleted = conn.execute("DELETE FROM firms WHERE key = ?", (key,)).rowcount
+            conn.execute("DELETE FROM checks WHERE key = ?", (key,))
+            conn.execute("DELETE FROM model_calls WHERE key = ?", (key,))
         return int(deleted)
 
     def unsuppress(self, key: str) -> bool:
@@ -227,15 +277,17 @@ class SqliteStore:
         with self._transaction() as conn:
             conn.execute(
                 """
-                INSERT INTO model_calls (run_id, key, model, prompt_version, attempt, outcome,
-                    input_tokens, output_tokens, duration_ms, cost_usd, answer, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO model_calls (run_id, key, model, prompt_version, call, attempt,
+                    outcome, input_tokens, output_tokens, duration_ms, cost_usd, answer,
+                    created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     call.run_id,
                     call.key,
                     call.model,
                     call.prompt_version,
+                    call.call,
                     call.attempt,
                     call.outcome,
                     call.input_tokens,
@@ -257,18 +309,27 @@ class SqliteStore:
             ).fetchone()
         return int(row[0]), int(row[1]), float(row[2])
 
+    def latest_runs(self, limit: int) -> list[str]:
+        """The ids of the runs that stored decisions, the newest first."""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT run_id FROM checks GROUP BY run_id ORDER BY MAX(checked_at) DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
     def run_review(self, run_id: str | None = None) -> RunReview | None:
         """What one run decided (the latest run unless one is named), the model's own fit per
         firm and what its calls cost; None when the run stored nothing."""
         with self._transaction() as conn:
             if run_id is None:
                 latest = conn.execute(
-                    "SELECT run_id FROM firms ORDER BY checked_at DESC LIMIT 1"
+                    "SELECT run_id FROM checks ORDER BY checked_at DESC LIMIT 1"
                 ).fetchone()
                 if latest is None:
                     return None
                 run_id = str(latest[0])
-            rows = conn.execute("SELECT result_json FROM firms WHERE run_id = ?", (run_id,))
+            rows = conn.execute("SELECT result_json FROM checks WHERE run_id = ?", (run_id,))
             results = tuple(LeadResult.model_validate_json(row[0]) for row in rows)
             answers = conn.execute(
                 "SELECT key, answer FROM model_calls WHERE run_id = ? AND outcome = 'ok' "

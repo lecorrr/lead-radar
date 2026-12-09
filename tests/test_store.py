@@ -140,3 +140,103 @@ def test_a_run_review_holds_its_results_the_model_fit_and_the_cost(store: Sqlite
     assert older is not None
     assert [r.key for r in older.results] == ["old.ua"]
     assert store.run_review("missing") is None
+
+
+def call(run_id: str, *, call_number: int = 1, key: str = "firm.ua") -> ModelCall:
+    return ModelCall(
+        run_id=run_id,
+        key=key,
+        model="openai:gpt-6-luna",
+        prompt_version="v2",
+        attempt=1,
+        outcome="ok",
+        input_tokens=100,
+        output_tokens=10,
+        duration_ms=5,
+        cost_usd=0.001,
+        answer='{"fit_score": 70}',
+        created_at=NOW,
+        call=call_number,
+    )
+
+
+def test_a_version_1_database_keeps_its_checks_as_history(tmp_path: Path) -> None:
+    path = tmp_path / "radar.sqlite3"
+    conn = sqlite3.connect(path)
+    conn.executescript(f"BEGIN;\n{MIGRATIONS[0]}\nPRAGMA user_version = 1;\nCOMMIT;")
+    conn.execute(
+        "INSERT INTO firms VALUES ('p', 'firm.ua', 'node/1', 'n8n-5', 'qualified', ?, ?, ?)",
+        (NOW.isoformat(), NOW.isoformat(), result().model_dump_json()),
+    )
+    conn.execute(
+        "INSERT INTO model_calls (run_id, key, model, prompt_version, attempt, outcome, "
+        "input_tokens, output_tokens, duration_ms, cost_usd, answer, created_at) "
+        "VALUES ('n8n-5', 'firm.ua', 'm', 'v1', 1, 'ok', 1, 1, 1, 0.0, '{}', ?)",
+        (NOW.isoformat(),),
+    )
+    conn.commit()
+    conn.close()
+    store = SqliteStore.open(path)
+    review = store.run_review("n8n-5")
+    store.close()
+    assert review is not None
+    assert [found.key for found in review.results] == ["firm.ua"]
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT call FROM model_calls").fetchall() == [(1,)]
+    conn.close()
+
+
+def test_every_run_keeps_its_decisions(store: SqliteStore) -> None:
+    later = NOW + timedelta(hours=2)
+    store.save(result(), profile="p", run_id="r1", recheck_after=NOW)
+    store.save(
+        result(status="rejected").model_copy(update={"checked_at": later}),
+        profile="p",
+        run_id="r2",
+        recheck_after=later,
+    )
+    first = store.run_review("r1")
+    assert first is not None
+    assert [found.status for found in first.results] == ["qualified"]
+    assert store.latest_runs(2) == ["r2", "r1"]
+    assert store.counts()["qualified"] == 0  # the latest check of each firm counts
+
+
+def test_a_firm_saved_twice_in_one_run_is_one_decision(store: SqliteStore) -> None:
+    for status in ("qualified", "rejected"):
+        store.save(result(status=status), profile="p", run_id="r1", recheck_after=NOW)
+    review = store.run_review("r1")
+    assert review is not None
+    assert [found.status for found in review.results] == ["rejected"]
+
+
+def test_recheck_makes_stored_firms_due_and_keeps_their_history(store: SqliteStore) -> None:
+    later = NOW + timedelta(days=90)
+    for profile in ("a", "b"):
+        store.save(result(), profile=profile, run_id="r1", recheck_after=later)
+    assert store.make_due(now=NOW, profile="a") == 1
+    found_a, found_b = store.find("a", "firm.ua"), store.find("b", "firm.ua")
+    assert found_a is not None
+    assert found_b is not None
+    assert (found_a.recheck_after, found_b.recheck_after) == (NOW, later)
+    assert store.make_due(now=NOW) == 2
+    assert store.run_review("r1") is not None
+
+
+def test_do_not_contact_forgets_the_firms_history_and_model_answers(store: SqliteStore) -> None:
+    store.save(result(), profile="p", run_id="r1", recheck_after=NOW)
+    store.record_call(call("r1"))
+    store.suppress("firm.ua", note="", now=NOW)
+    assert store.run_review("r1") is None
+    assert store.run_cost("r1") == (0, 0, 0.0)
+
+
+def test_a_model_call_keeps_which_of_the_firms_calls_it_was(tmp_path: Path) -> None:
+    path = tmp_path / "radar.sqlite3"
+    store = SqliteStore.open(path)
+    for number in (1, 2, 3):
+        store.record_call(call("r1", call_number=number))
+    store.close()
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT call FROM model_calls ORDER BY id").fetchall() == [(1,), (2,), (3,)]
+    conn.close()

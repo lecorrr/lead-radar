@@ -51,6 +51,10 @@ class ScriptedModel:
     def name(self) -> str:
         return "scripted"
 
+    @property
+    def deterministic(self) -> bool:
+        return False
+
     async def assess(
         self, dossier: Dossier, profile: Profile, problem: str | None = None
     ) -> ModelReply:
@@ -317,7 +321,9 @@ async def test_early_rejections_are_stored_for_the_review_and_made_again_next_ru
     assert stored is not None
     assert stored.recheck_after == clock.now
     retried = (await qualifier.qualify(request(*candidates, run_id="week-1"))).results
-    assert [result.reason for result in retried] == [result.reason for result in review.results]
+    assert sorted(result.reason for result in retried) == sorted(
+        result.reason for result in review.results
+    )
     clock.now += timedelta(days=7)
     next_week = (await qualifier.qualify(request(*candidates, run_id="week-2"))).results
     assert [result.status for result in next_week] == ["rejected"] * 3
@@ -423,3 +429,84 @@ async def test_firms_run_at_most_concurrency_at_a_time(
     )
     assert response.counts.qualified == 6
     assert 1 < peak <= 4
+
+
+async def test_three_answers_are_asked_for_and_the_middle_one_is_kept(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel(
+        answer(fit_score=45, opener="Добрий день! Перша відповідь."),
+        answer(fit_score=73, opener="Добрий день! Друга відповідь."),
+        answer(fit_score=70, opener="Добрий день! Третя відповідь."),
+    )
+    qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
+    (result,) = (await qualifier.qualify(request(make_candidate()))).results
+    assert (result.model_fit, result.model_fits) == (70, [45, 73, 70])
+    assert result.opener == "Добрий день! Третя відповідь."
+    assert len(model.calls) == 3
+    review = store.run_review("run-1")
+    assert review is not None
+    assert [(total.outcome, total.calls) for total in review.calls] == [("ok", 3)]
+
+
+async def test_a_failed_call_leaves_the_others_and_of_two_the_lower_is_kept(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel(answer(fit_score=80), ModelError("timed out"), answer(fit_score=60))
+    qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
+    (result,) = (await qualifier.qualify(request(make_candidate()))).results
+    assert (result.status, result.model_fit, result.model_fits) == ("qualified", 60, [80, 60])
+
+
+async def test_when_every_call_fails_the_firm_is_skipped(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    model = ScriptedModel(*(ModelError("timed out") for _ in range(3)))
+    qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
+    (result,) = (await qualifier.qualify(request(make_candidate()))).results
+    assert (result.status, result.reason) == ("skipped", "the model did not answer: timed out")
+    assert store.find("automation-agency", "auditplus.com.ua") is None
+
+
+def test_a_qualifier_asks_the_model_at_least_once(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    with pytest.raises(ValueError, match="model_calls"):
+        make_qualifier(profiles, reader, store, model_calls=0)
+
+
+async def test_a_lead_that_no_longer_qualifies_is_marked_dropped_once(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    clock = Clock()
+    model = ScriptedModel(
+        answer(fit_score=90),
+        answer(fits_profile=False, fit_score=20),
+        answer(fits_profile=False, fit_score=20),
+    )
+    qualifier = make_qualifier(profiles, reader, store, model=model, clock=clock)
+    outcomes = []
+    for run_id in ("week-1", "week-2", "week-3"):
+        (result,) = (await qualifier.qualify(request(make_candidate(), run_id=run_id))).results
+        outcomes.append((result.status, result.dropped))
+        store.make_due(now=clock.now)
+        clock.now += timedelta(minutes=1)
+    assert outcomes == [("qualified", False), ("rejected", True), ("rejected", False)]
+
+
+async def test_a_deterministic_model_is_asked_once(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    calls = 0
+
+    class CountingBaseline(BaselineModel):
+        async def assess(
+            self, dossier: Dossier, profile: Profile, problem: str | None = None
+        ) -> ModelReply:
+            nonlocal calls
+            calls += 1
+            return await super().assess(dossier, profile, problem)
+
+    qualifier = make_qualifier(profiles, reader, store, model=CountingBaseline(), model_calls=3)
+    (result,) = (await qualifier.qualify(request(make_candidate()))).results
+    assert (calls, len(result.model_fits)) == (1, 1)

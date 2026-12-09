@@ -87,14 +87,30 @@ needs a library, a cache and tests, which a Code node cannot give.
 **Considered:** everything in n8n (the checks would live in Code nodes, hard to test and
 version); everything in Python (loses n8n's visual runs, retries and integrations).
 
-## 4. One model call per firm, not an agent
+## 4. A fixed pipeline with a few model calls per firm, not an agent
 
-**Chosen:** a fixed pipeline with one model call per firm and a strict JSON schema.
+**Chosen:** a fixed pipeline that asks the model three times per firm, at once, with a strict
+JSON schema, and keeps the answer with the middle fit.
 
 **Why:** the steps are known in advance (read, extract, judge), so an agent would add cost,
 time and ways to fail without adding judgement. Rules handle what rules can (contacts, careers
 page, chain, category); the model handles what they cannot (does this firm fit, why, what to
 offer, how to open). The rules alone are kept as a baseline the model has to beat in the eval.
+
+**Why three calls:** until 0.2.4 it was one call. Three runs of the same 40 Kyiv firms showed
+that one answer is a noisy judge: between the last two, 2 of the 28 firms the model judged
+changed decision and 5 of the 17 that qualified both times changed grade; one firm was turned
+down, then B 70, then turned down again, and one score moved 20 points. The middle of three
+answers is not moved by a single outlier, and keeping one whole answer, rather than averaging
+fits, keeps its reasons, pitch and opener consistent with its fit. It triples the model's cost
+(about $0.0016 a firm, an estimate); the time should grow far less, since the calls run
+together, but that is not measured on live firms yet.
+
+**Considered:** a lower sampling temperature (the service gives `gpt-6-luna` a reasoning
+effort, not a temperature; Ollama already runs at 0 and is asked once); marking firms near a threshold for a
+person (it flags the problem but leaves the grade as noisy as before); averaging the fits
+(a fit with no answer behind it). How much steadier the middle answer is on live firms is the
+next measurement: `lead-radar recheck`, a second run, `lead-radar compare`.
 
 ## 5. The model proposes, code decides
 
@@ -121,7 +137,9 @@ for a free run where nothing leaves the machine, and the **rules baseline** for 
 **Why:** it is where an agency's sales team can sort, filter and share leads without a
 developer, a read-only view can be shared with anyone, and the free plan is enough (1,000
 records and 1,000 API calls a month; ten records per call). The workflow never writes *Stage*,
-so a firm found again keeps the stage a person gave it.
+so a firm found again keeps the stage a person gave it. A lead that no longer qualifies is not
+deleted, since a person may already be talking to the firm: its priority, pitch and opener
+are cleared and *Why* gives the reason and date.
 
 **Considered:** EspoCRM, which an earlier project of mine runs; swapping is one node.
 

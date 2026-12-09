@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0 (2026-12-09)
+
+From three runs of the same 40 Kyiv firms: between the last two, 2 of the 28 firms the model
+judged changed decision and 5 of the 17 that qualified both times changed grade, one score by
+20 points.
+
+- The model is asked three times per firm, at once, and the answer with the middle fit is
+  kept (of two, the lower). `LEAD_RADAR_MODEL_CALLS` sets how many (1 to 5). A call that fails
+  is left out; when all fail the firm is skipped as before. Ollama at temperature 0 and the
+  rules give the same answer every time, so they are asked once.
+- A result carries the fit of the answer kept and of every answer; `lead-radar review` shows
+  them and how far apart a firm's answers were, and each model call keeps its number.
+- Every run's decisions are kept (migration 2), so `lead-radar review --run` shows an older run
+  in full, and the new `lead-radar compare` prints what changed between two runs: decisions,
+  grades and how far the scores moved.
+- The new `lead-radar recheck` makes the stored firms due again, keeping their history and the
+  do-not-contact list; it replaces deleting the database before a demo run.
+- A lead that qualified on its last check and is rejected now is marked `dropped`: n8n clears
+  its Airtable row's priority, pitch and opener and writes the reason and date in *Why*, and
+  the Telegram summary counts these rows. Before, the old row stayed as it was.
+- `lead-radar dnc add` also deletes the firm's run history and the model's answers about it.
+- The service's user agent names its real version.
+
 ## 0.2.4 (2026-12-09)
 
 From the second run on the map file (the same 40 Kyiv firms, on a fresh database):

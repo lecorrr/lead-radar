@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
 from lead_radar import cli
-from lead_radar.contracts import Candidate
+from lead_radar.contracts import Candidate, LeadResult
 from lead_radar.n8n import CREDENTIALS
+from lead_radar.store import SqliteStore
+from tests.conftest import NOW
 from tests.maps import AREA_ID, INSIDE, write_map
 
 
@@ -36,7 +39,7 @@ def every_command(parser: argparse.ArgumentParser) -> list[argparse.ArgumentPars
 
 def test_every_command_has_a_handler() -> None:
     commands = every_command(cli._parser())
-    assert len(commands) == 12
+    assert len(commands) == 14
     for command in commands:
         assert callable(command.get_default("handler")), command.prog
 
@@ -218,3 +221,46 @@ def test_n8n_files_writes_credentials_and_filled_workflows(
     assert values["airtable_base_id"] == "appABCDEFGHIJKLMN"
     assert values["area_relation_id"] == 2032280
     assert cli.main(["n8n-files", "--output", str(output), "--set", "no_such_field=1"]) == 2
+
+
+def stored_run(db: Path, run_id: str, *, status: str, score: int | None, hour: int) -> None:
+    store = SqliteStore.open(db)
+    checked = NOW + timedelta(hours=hour)
+    found = {
+        "key": "firm.ua",
+        "source_id": "node/1",
+        "name": "Firm",
+        "category": "office=lawyer",
+        "status": status,
+        "reason": "x",
+        "score": score,
+        "priority": "A" if score else None,
+        "checked_at": checked,
+    }
+    store.save(LeadResult.model_validate(found), profile="p", run_id=run_id, recheck_after=checked)
+    store.close()
+
+
+def test_compare_shows_what_changed_between_the_latest_two_runs(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    db = isolated / "radar.sqlite3"
+    assert cli.main(["compare"]) == 1
+    assert "fewer than two runs are stored" in capsys.readouterr().err
+    stored_run(db, "n8n-7", status="qualified", score=86, hour=0)
+    stored_run(db, "n8n-9", status="rejected", score=None, hour=1)
+    assert cli.main(["compare"]) == 0
+    assert "  A 86 -> rejected: Firm | firm.ua" in capsys.readouterr().out
+    assert cli.main(["compare", "n8n-7", "n8n-0"]) == 1
+    assert "run n8n-0 checked no firms" in capsys.readouterr().err
+    assert cli.main(["compare", "n8n-7"]) == 2
+
+
+def test_recheck_makes_the_stored_firms_due(
+    isolated: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    stored_run(isolated / "radar.sqlite3", "n8n-9", status="qualified", score=86, hour=0)
+    assert cli.main(["recheck", "--profile", "p"]) == 0
+    assert (
+        capsys.readouterr().out == "1 stored firm(s) of p will be checked again on the next run\n"
+    )

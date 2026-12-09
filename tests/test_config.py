@@ -100,10 +100,24 @@ def test_misspelt_settings_are_errors(tmp_path: Path, monkeypatch: pytest.Monkey
         load_settings({}, env_file)
 
 
-def test_invalid_values_are_errors(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("LEAD_RADAR_CONCURRENCY", "0")
-    with pytest.raises(ConfigError, match="concurrency"):
+@pytest.mark.parametrize(
+    ("name", "value", "problem"),
+    [
+        ("LEAD_RADAR_CONCURRENCY", "0", "concurrency"),
+        ("LEAD_RADAR_MODEL_CALLS", "0", "model_calls"),
+        ("LEAD_RADAR_MODEL_CALLS", "6", "model_calls"),
+    ],
+)
+def test_invalid_values_are_errors(
+    name: str, value: str, problem: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv(name, value)
+    with pytest.raises(ConfigError, match=problem):
         load_settings(dict(os.environ), tmp_path / "missing.env")
+
+
+def test_the_model_judges_each_firm_three_times_by_default(tmp_path: Path) -> None:
+    assert load_settings({}, tmp_path / "missing.env").model_calls == 3
 
 
 @pytest.mark.parametrize(

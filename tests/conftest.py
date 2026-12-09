@@ -72,6 +72,7 @@ def make_qualifier(
     model: Model | None = None,
     clock: Clock | None = None,
     firm_timeout_s: float = 30.0,
+    model_calls: int = 1,
 ) -> Qualifier:
     return Qualifier(
         profiles=profiles,
@@ -81,6 +82,7 @@ def make_qualifier(
         clock=clock or Clock(),
         concurrency=4,
         firm_timeout_s=firm_timeout_s,
+        model_calls=model_calls,
     )
 
 

@@ -268,3 +268,11 @@ async def test_baseline_rejects_what_the_profile_excludes(profile: Profile) -> N
     text = "Розробка програмного забезпечення та впровадження документообігу для бізнесу."
     answer = parse_answer((await BaselineModel().assess(dossier(text), profile)).text)
     assert answer.fits_profile is False
+
+
+async def test_only_the_openai_model_varies_and_is_asked_more_than_once() -> None:
+    async with httpx.AsyncClient() as http:
+        ollama = OllamaModel(http, "gemma4:12b", num_ctx=4096)
+        never_called = openai_model(lambda request: httpx.Response(500))
+        assert (never_called.deterministic, ollama.deterministic) == (False, True)
+    assert BaselineModel().deterministic is True

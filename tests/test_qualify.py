@@ -27,6 +27,7 @@ from lead_radar.qualify import (
     decide,
     ground_pains,
     is_reachable,
+    middle_index,
     missing_required_signal,
     normalize_quote,
     parse_answer,
@@ -323,3 +324,21 @@ def test_decision_rules(
     )
     assert (decision.status, decision.priority) == (status, priority)
     assert reason in decision.reason
+
+
+@pytest.mark.parametrize(
+    ("fits", "kept"),
+    [([45, 70, 73], 1), ([73, 45, 70], 2), ([80, 60], 1), ([50], 0), ([70, 70, 20], 0)],
+)
+def test_the_middle_answer_is_kept_and_of_two_the_lower(fits: list[int], kept: int) -> None:
+    assert middle_index(fits) == kept
+
+
+@given(st.lists(st.integers(min_value=0, max_value=100), min_size=1, max_size=5))
+def test_the_kept_fit_is_the_lower_median(fits: list[int]) -> None:
+    assert fits[middle_index(fits)] == sorted(fits)[(len(fits) - 1) // 2]
+
+
+def test_no_answers_leave_nothing_to_keep() -> None:
+    with pytest.raises(ValueError, match="no answers"):
+        middle_index([])

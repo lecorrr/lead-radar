@@ -107,6 +107,7 @@ async def open_qualifier(
             clock=clock,
             concurrency=settings.concurrency,
             firm_timeout_s=settings.firm_timeout_s,
+            model_calls=settings.model_calls,
         )
 
 

@@ -22,15 +22,18 @@ The domain is a profile, a YAML file: the same engine finds leads for a recruiti
   1.5 MB per page.
 - **Lets code find the facts**: role mailboxes such as info@ (a personal address is never kept),
   phones, a contact form, a client portal, a careers page, a chat widget.
-- **Asks a model one question per firm**, held to a JSON schema: does it fit, how well (0 to
-  100), why (with quotes), which service to offer, and an opener in the site's language:
-  Ukrainian, Russian or English, and English for a site in any other.
+- **Asks a model three times per firm and keeps the middle answer**, each held to a JSON
+  schema: does it fit, how well (0 to 100), why (with quotes), which service to offer, and an
+  opener in the site's language: Ukrainian, Russian or English, and English for a site in any
+  other. One answer was too noisy: two runs of the same 40 firms gave 5 of 17 leads another
+  grade.
 - **Keeps only what checks out.** A reason survives only if its quote is on the site. The pitch
   must be one the profile offers. An opener with a link, an email, a phone number or a price is
   replaced. Code makes the score and the decision: the model's fit, moved only by the firm's
   size and whether it can be contacted.
 - **Writes leads to Airtable** with an upsert on the site's domain, so a firm found again is
-  updated, never duplicated, and the stage a person gave it stays.
+  updated, never duplicated, and the stage a person gave it stays. A lead that no longer
+  qualifies keeps its row, with its priority, pitch and opener cleared and the reason given.
 - **Never contacts anyone.** A person reads the reason and sends the first message.
 - **Comes with an eval**: 17 firms with saved websites and the outcome a person expects,
   including a prompt injection, a competitor, a one-person practice and a site that must not be
@@ -43,8 +46,10 @@ n8n, every Monday 07:40 (or "Run now")
   Config ─► lead-radar /api/v1/firms: the city's firms with a website, from the map file
   ─► 8 firms per call ─► lead-radar /api/v1/qualify
                            skip (seen, do-not-contact, no site) ─► read the site ─► signals
-                           ─► model (OpenAI, Ollama or rules) ─► checks ─► score ─► decision
-  ─► qualified ─► Airtable upsert, 10 per call ─► Telegram summary
+                           ─► model, 3 answers, the middle one kept ─► checks ─► score
+                           ─► decision
+  ─► qualified, and leads that no longer qualify ─► Airtable upsert, 10 per call
+  ─► Telegram summary
   any failure ─► error workflow ─► Telegram alert
 ```
 
@@ -116,6 +121,10 @@ and the model.
 A grid view filtered on an empty Stage, sorted by Score, is the week's work. Airtable's *Share
 view* gives a read-only link.
 
+A lead that no longer qualifies when it is checked again keeps its row: Priority, Pitch and
+Opener are cleared, so nobody sends an old opener, and Why says why and when. The Telegram
+summary counts these rows.
+
 ### Area and domain
 
 The *Config* node of the *Lead radar* workflow:
@@ -145,9 +154,13 @@ weekly run always gets a fresh copy).
 
 | `LEAD_RADAR_MODEL` | | |
 |---|---|---|
-| `openai` (default) | `gpt-6-luna` through the Responses API, strict JSON schema, nothing stored at OpenAI | measured on 28 firms in Kyiv on 6 December 2026: about 3,500 tokens in and 380 out per firm, $0.00053 a firm, so about $0.53 per 1,000 |
+| `openai` (default) | `gpt-6-luna` through the Responses API, strict JSON schema, nothing stored at OpenAI | measured on 28 firms in Kyiv on 6 December 2026: about 3,500 tokens in and 380 out per answer, $0.00053 an answer; at three answers a firm, about $0.0016 a firm, $1.60 per 1,000 (estimate) |
 | `ollama` | a local model, default `gemma4:12b` (about 8 GB of VRAM) | free; nothing leaves the machine |
 | `baseline` | rules and no model: keyword hits pick the pitch, site sentences are the reasons | free; the score a model has to beat |
+
+`LEAD_RADAR_MODEL_CALLS` (default 3, at most 5) is how many answers the model gives per firm;
+the one with the middle fit is kept, and of two the lower. Ollama runs at temperature 0 and the
+rules never vary, so both are asked once.
 
 ### A local model
 
@@ -204,9 +217,10 @@ After a live run, label 20 or more of the real firms by hand and add them with
 docker compose exec lead-radar lead-radar review
 ```
 
-prints every firm of the latest run: the decision, the size the model saw, the model's own fit
-before the profile's rules, the reasons with their quotes, the opener, and what the model
-calls cost. Until a run has checked a firm, it says to run the workflow first.
+prints every firm of the latest run (`--run` for an older one): the decision, the size the
+model saw, the model's own fit before the profile's rules with the fit of each of its
+answers, the reasons with their quotes, the opener, how far apart a firm's answers were, and
+what the model calls cost. Until a run has checked a firm, it says to run the workflow first.
 
 ```
 docker compose exec lead-radar lead-radar firms --area 421866
@@ -217,13 +231,20 @@ lists the firms the map gives for an area, with the date of the map data.
 A firm is checked again only after 90 days, or after 7 when its website did not answer
 (`recheck_after_days` and `recheck_unreachable_after_days` in the profile), so a run soon
 after another skips the firms that one checked. To check them again, for a demo or after
-changing the profile, start the service's database afresh. That also empties the
-do-not-contact list; the map file and Airtable stay.
+changing the profile:
 
 ```
-docker compose exec lead-radar rm /data/lead-radar.sqlite3
-docker compose restart lead-radar
+docker compose exec lead-radar lead-radar recheck
 ```
+
+It keeps every run's decisions and the do-not-contact list. After two runs of the same
+firms,
+
+```
+docker compose exec lead-radar lead-radar compare
+```
+
+prints what changed between them: the decisions, the grades and how far the scores moved.
 
 The first run in Kyiv (Overpass, 0.1.2) qualified 18 of 37 firms, and 15 of the 18 came out
 A: the careers page and the client portal were counted twice, once by the model, which sees
@@ -235,7 +256,10 @@ among those turned down.
 
 Three days later the same 40 firms ran again (0.2.3) on a fresh database, in 38 seconds: 18
 qualified (A 12, B 4, C 2), the first run's 16 among them, and 2 the first run had turned
-down. The model cost $0.0152 for 28 calls, as before.
+down. The model cost $0.0152 for 28 calls, as before. A third run two and a half hours later
+(0.2.4) qualified 18 again, but not the same 18: 2 of the 28 firms the model judged changed
+decision, and 5 of the 17 that qualified both times changed grade, the scores moving 2
+points in the middle case and up to 20. That is why 0.3.0 asks three times per firm.
 
 ## Data and the rules it keeps
 
@@ -268,10 +292,10 @@ down. The model cost $0.0152 for 28 calls, as before.
 - The model's fit for the firms that qualify is mostly 80 or more (68 to 91, median 82, on
   the first map run), so most leads come out A. `priority_a_at` in the profile sets where A
   starts; 85 would have made 5 of those 16 an A.
-- The model's fit moves a little from one call to the next, so a firm near a threshold can
-  land on either side: of the same 40 firms, 2 that the first run turned down qualified on the
-  second, one of them at exactly B 70. A run does not yet mark such borderline firms for a
-  person.
+- One answer per firm was a noisy judge (see "Checking a live run"). The middle of three
+  answers is not moved by one outlier, but how much steadier it makes the decisions on live
+  firms is not measured yet: run the same firms twice with `lead-radar recheck` between, then
+  read `lead-radar compare`.
 - Websites on the map go stale: on the first map run in Kyiv, 9 of 37 did not answer (5
   failed name lookups, 2 broken certificates, a server error and a refusal). A site that https
   cannot reach is tried once over plain http; the summary counts the ones that still did not
@@ -297,9 +321,10 @@ src/lead_radar/
   osm_extract.py   the map file: download, weekly refresh, the pyosmium passes, saved scans
   website.py       reads a site: robots.txt, public addresses, limits; saved sites for tests
   llm.py           OpenAI, Ollama and the rules baseline
-  store.py         SQLite: checks and recheck dates, do-not-contact, model call traces
+  store.py         SQLite: each firm's latest check, every run's decisions, do-not-contact,
+                   model call traces
   service.py       one batch of firms, end to end
-  review.py        a run as text for a person (pure)
+  review.py        a run as text for a person, and what changed between two runs (pure)
   api.py, cli.py   the HTTP API for n8n, and the lead-radar command
   wiring.py, config.py, evaluation.py, airtable.py, n8n.py
   profiles/        automation-agency.yaml, recruiting-agency.yaml

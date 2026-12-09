@@ -138,6 +138,30 @@ test('qualified leads become Airtable records, ten per item, without empty field
   assert.equal('Stage' in fields, false);
 });
 
+test('a lead that no longer qualifies keeps its row, cleared, with the reason', () => {
+  const out = run(codeOf(main, 'Leads to Airtable records'), {
+    input: [{ results: [
+      lead({ key: 'kept.ua' }),
+      lead({ key: 'gone.ua', status: 'rejected', reason: 'not the kind of firm the profile is for', score: null, priority: null, dropped: true }),
+      lead({ key: 'never.ua', status: 'rejected', dropped: false }),
+    ] }],
+    nodes: { Config: [CONFIG] },
+  });
+  const [kept, gone] = out[0].json.records;
+  assert.equal(out[0].json.records.length, 2);
+  assert.equal(kept.fields['Lead key'], 'kept.ua');
+  assert.deepEqual(gone.fields, {
+    'Lead key': 'gone.ua',
+    'Company': 'Аудит Плюс',
+    'Priority': null,
+    'Score': null,
+    'Pitch': null,
+    'Opener': null,
+    'Why': 'No longer qualifies (checked 2026-12-05): not the kind of firm the profile is for',
+    'Checked': '2026-12-05',
+  });
+});
+
 test('without leads there is one empty item; with leads a base id is required', () => {
   const js = codeOf(main, 'Leads to Airtable records');
   const none = run(js, { input: [{ results: [lead({ status: 'rejected' })] }], nodes: { Config: [{ ...CONFIG, airtable_base_id: '' }] } });
@@ -176,6 +200,16 @@ test('the digest counts, sums Airtable answers and lists the best leads, escaped
   assert.match(text, /2\. B &amp; &lt;Co&gt; \(B, 72\)/);
   assert.doesNotMatch(text, /Third/);
   assert.match(text, /1 firm\(s\) could not be assessed/);
+});
+
+test('the digest says how many leads no longer qualify, even when none qualified', () => {
+  const text = digest(
+    [{ status: 'rejected', reason: 'score 40 is below 60', dropped: true }],
+    [{ records: [], createdRecords: [], updatedRecords: ['rec1'] }],
+  );
+  assert.match(text, /0 qualified \(A 0 · B 0 · C 0\), 1 rejected, 0 skipped\./);
+  assert.match(text, /Airtable: 0 new, 1 updated; 1 no longer qualifies\./);
+  assert.doesNotMatch(text, /Best leads/);
 });
 
 test('the digest counts the websites that did not answer among the rejected', () => {

@@ -8,7 +8,9 @@ n8n "Lead radar" (weekly schedule, or by hand)
                      the area's firms from the OpenStreetMap extract, which the service
                      downloads from Geofabrik about once a week and reads with pyosmium
   ─► Firms to batches (Code) ─► POST /api/v1/qualify, 8 firms per call ─► lead-radar service
-  ─► Leads to Airtable records (Code) ─► upsert to Airtable, 10 per call, merged on "Lead key"
+  ─► Leads to Airtable records (Code): qualified leads, and leads that no longer qualify with
+     their priority, pitch and opener cleared ─► upsert to Airtable, 10 per call, merged on
+     "Lead key"
   ─► Digest (Code) ─► "Lead radar · notify" sub-workflow ─► Telegram
 errors in any of them ─► "Lead radar · errors" ─► "Lead radar · notify" ─► Telegram
 ```
@@ -31,12 +33,12 @@ The service is one flat package, `src/lead_radar/`, about 2,400 statements.
 | `osm_extract.py` | The map file: download with the .md5 check, weekly refresh, the old copy kept when a refresh fails; five filtered pyosmium passes; one search at a time, with saved scans | contracts, osm, httpx, osmium |
 | `website.py` | Reading a site: robots.txt, public-address check before every request, redirects, size and time limits; the saved-sites stand-in | contracts, signals, httpx |
 | `llm.py` | OpenAI (Responses API, strict schema, not stored), Ollama (local, schema-held), and the rules baseline | contracts, qualify, openai, httpx |
-| `store.py` | SQLite: firms checked and when to look again, the do-not-contact list, a trace of every model call; numbered migrations | contracts |
+| `store.py` | SQLite: each firm's latest check and when to look again, every run's decisions, the do-not-contact list, a trace of every model call; numbered migrations | contracts |
 | `service.py` | One batch: skip, read, assess, check, decide, store, per firm, concurrently, each within a deadline | contracts, signals, qualify, store (types) |
 | `config.py` | Settings from the environment (unknown `LEAD_RADAR_*` names are errors), profiles from YAML, `.env` setup | contracts |
 | `wiring.py` | The only place that picks implementations; `doctor` | everything above |
 | `api.py` | FastAPI: bearer token, body size limit, request ids, the four routes | service, osm_extract, wiring |
-| `review.py` | **Logic.** A run as text for a person: every decision with the model's own fit, the reasons, the opener and what the model calls cost | contracts |
+| `review.py` | **Logic.** A run as text for a person: every decision with the fit of each of the model's answers, the reasons, the opener and what the model calls cost; and what changed between two runs | contracts |
 | `cli.py` | The `lead-radar` command; parses and calls | everything |
 | `evaluation.py` | The eval: cases, run on saved sites, score, Wilson interval, report | service, wiring |
 | `airtable.py`, `n8n.py` | Setup: the Airtable table, and n8n's credentials and filled workflows | config |
@@ -109,8 +111,11 @@ adapter, no service and no wiring.
 4. **Ask the model** (`llm.py` with `qualify.build_messages`): the profile, the firm's facts,
    the signals and up to 3,500 characters per page inside `<website>` tags, with the rule that
    the page is data, not instructions. The answer must follow a JSON schema; an answer that
-   does not parse or validate is retried once with the reason, then the firm is skipped and
-   tried next run.
+   does not parse or validate is retried once with the reason. The model is asked
+   `LEAD_RADAR_MODEL_CALLS` times at once (3), and the answer with the middle fit is kept
+   (`qualify.middle_index`; of two, the lower): one answer moved a firm's grade from run to
+   run. A call that fails is left out; when all fail, the firm is skipped and tried next run.
+   Ollama at temperature 0 and the rules repeat themselves, so they are asked once.
 5. **Checks** (`qualify.py`): each reason must quote the website word for word (4 words or
    more, compared after folding case, quotes and dashes), or it is dropped. The pitch must be
    one the profile offers. An opener with a link, an email, a phone number, a price or more
@@ -122,21 +127,25 @@ adapter, no service and no wiring.
    client portal are in the model's prompt, so the score does not add them again. Qualified
    when the model says the firm fits, a pitch fits, at least one reason has its quote, and the
    score reaches `qualify_at`; priority A, B or C by thresholds.
-7. **Store**: the result, when to look again, and the model call with its tokens, time, cost
-   and raw answer.
+7. **Store**: the result, in the firm's latest check and in the run's history, when to look
+   again, and each model call with its number, tokens, time, cost and raw answer. A firm that
+   qualified on its last check and is rejected now is marked `dropped`, and n8n clears its
+   Airtable row.
 
 ## State
 
 | What | Where |
 |---|---|
-| Firms checked, recheck dates, do-not-contact list, model call traces | SQLite, `LEAD_RADAR_DB_PATH` (a Docker volume) |
+| Each firm's latest check and recheck date, every run's decisions, do-not-contact list, model call traces | SQLite, `LEAD_RADAR_DB_PATH` (a Docker volume) |
 | The map file and the saved scans | `LEAD_RADAR_MAP_DIR` (in Docker `/data/map`, on the same volume) |
 | Qualified leads, and the stage a person gives them | Airtable |
 | Workflows, credentials (encrypted with `N8N_ENCRYPTION_KEY`), executions | n8n's volume |
 | Eval reports | `data/evals/` |
 
 The SQLite schema changes only by appending to `store.MIGRATIONS`; `PRAGMA user_version`
-records how many ran, and a database newer than the code is refused.
+records how many ran, and a database newer than the code is refused. Migration 2 (0.3.0)
+added the run history, filled from the latest checks, and the call number of a model call.
+`lead-radar recheck` makes stored firms due again without touching either.
 
 ## Threat model
 

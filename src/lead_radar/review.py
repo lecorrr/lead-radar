@@ -1,6 +1,7 @@
-"""A plain-text review of one run: every decision, the model's own fit, and what the calls cost.
+"""Plain-text reviews: one run's decisions with the model's own fit and what the calls cost, and
+what changed between two runs of the same firms.
 
-Pure: it formats a RunReview that the store has read.
+Pure: it formats RunReviews that the store has read.
 """
 
 from __future__ import annotations
@@ -16,9 +17,15 @@ _PRIORITY_ORDER = {"A": 0, "B": 1, "C": 2}
 def format_review(review: RunReview) -> str:
     lines = [f"run {review.run_id}: {len(review.results)} firms (skipped firms are not stored)", ""]
     for result in sorted(review.results, key=_order):
-        lines.extend(_firm_lines(result, review.fits.get(result.key)))
+        lines.extend(_firm_lines(result, _fit(result, review)))
     lines.extend(["", *_summary_lines(review)])
     return "\n".join(lines)
+
+
+def _fit(result: LeadResult, review: RunReview) -> int | None:
+    """The fit of the answer the decision rests on; runs before 0.3.0 kept it only in the
+    model's stored answer."""
+    return result.model_fit if result.model_fit is not None else review.fits.get(result.key)
 
 
 def _order(result: LeadResult) -> tuple[int, int, int]:
@@ -36,10 +43,14 @@ def _firm_lines(result: LeadResult, fit: int | None) -> list[str]:
         head = f"site {result.site_error}"
     else:
         head = "rejected"
+    if result.dropped:
+        head += ", was qualified"
     lines = [f"[{head}] {result.name} | {result.key} | {result.category_label or result.category}"]
     if result.site_error is not None:
         return [*lines, f"    {_short(result.reason, 110)}"]
     fit_text = "-" if fit is None else str(fit)
+    if len(result.model_fits) > 1:
+        fit_text += f" (answers {', '.join(str(each) for each in result.model_fits)})"
     lines.append(
         f"    size {result.size or '-'} | model fit {fit_text} | {_short(result.reason, 90)}"
     )
@@ -64,12 +75,26 @@ def _summary_lines(review: RunReview) -> list[str]:
         f"  qualified {len(qualified)} (A {priorities['A']}, B {priorities['B']}, "
         f"C {priorities['C']}); rejected {len(review.results) - len(qualified)}{unanswered}",
     ]
-    fits = [review.fits[result.key] for result in qualified if result.key in review.fits]
+    fits = [fit for result in qualified if (fit := _fit(result, review)) is not None]
     if fits:
         lines.append(
             f"  model fit of the qualified: lowest {min(fits)}, "
             f"median {statistics.median(fits):g}, highest {max(fits)}"
         )
+    spreads = sorted(
+        (max(result.model_fits) - min(result.model_fits), result.name)
+        for result in review.results
+        if len(result.model_fits) > 1
+    )
+    if spreads:
+        widest, name = spreads[-1]
+        lines.append(
+            f"  spread of a firm's answers: median {statistics.median(s for s, _ in spreads):g}, "
+            f"widest {widest}" + (f" ({name})" if widest else "")
+        )
+    dropped = sum(1 for result in review.results if result.dropped)
+    if dropped:
+        lines.append(f"  no longer qualified: {dropped}, taken out of the sales list")
     for total in review.calls:
         per_call = (
             f"{total.input_tokens // total.calls} tokens in and "
@@ -90,3 +115,55 @@ def _summary_lines(review: RunReview) -> list[str]:
 def _short(text: str | None, limit: int) -> str:
     flat = " ".join((text or "").split())
     return flat if len(flat) <= limit else flat[: limit - 1] + "…"
+
+
+def compare_runs(old: RunReview, new: RunReview) -> str:
+    """What changed between two runs of the same firms: decisions, grades and scores."""
+    before = {result.key: result for result in old.results}
+    after = {result.key: result for result in new.results}
+    both = sorted(before.keys() & after.keys(), key=lambda key: after[key].name)
+    lines = [f"{old.run_id} -> {new.run_id}: {len(both)} firms in both runs"]
+    changed = [key for key in both if _decision(before[key]) != _decision(after[key])]
+    lines.append(f"decisions: {len(both) - len(changed)} the same, {len(changed)} changed")
+    lines.extend(
+        f"  {_state(before[key])} -> {_state(after[key])}: {after[key].name} | {key}"
+        for key in changed
+    )
+    kept = [
+        key for key in both
+        if before[key].status == "qualified" and after[key].status == "qualified"
+    ]  # fmt: skip
+    regraded = [key for key in kept if before[key].priority != after[key].priority]
+    if kept:
+        lines.append(
+            f"grades: {len(kept) - len(regraded)} of the {len(kept)} firms qualified in both "
+            f"kept their grade, {len(regraded)} changed"
+        )
+    else:
+        lines.append("grades: no firm qualified in both runs")
+    lines.extend(
+        f"  {_state(before[key])} -> {_state(after[key])}: {after[key].name}" for key in regraded
+    )
+    moves = sorted((abs((after[key].score or 0) - (before[key].score or 0)), key) for key in kept)
+    if moves:
+        largest, key = moves[-1]
+        lines.append(
+            f"scores of the firms qualified in both: median change "
+            f"{statistics.median(move for move, _ in moves):g}, largest {largest} "
+            f"({after[key].name} {before[key].score} -> {after[key].score})"
+        )
+    only_old = len(before.keys() - after.keys())
+    only_new = len(after.keys() - before.keys())
+    if only_old or only_new:
+        lines.append(f"only in {old.run_id}: {only_old}; only in {new.run_id}: {only_new}")
+    return "\n".join(lines)
+
+
+def _decision(result: LeadResult) -> bool:
+    return result.status == "qualified"
+
+
+def _state(result: LeadResult) -> str:
+    if result.status == "qualified":
+        return f"{result.priority} {result.score}"
+    return f"site {result.site_error}" if result.site_error is not None else "rejected"

@@ -43,6 +43,7 @@ from lead_radar.qualify import (
     decide,
     ground_pains,
     is_reachable,
+    middle_index,
     missing_required_signal,
     parse_answer,
     parse_website,
@@ -61,6 +62,11 @@ class Website(Protocol):
 class Model(Protocol):
     @property
     def name(self) -> str: ...
+
+    @property
+    def deterministic(self) -> bool:
+        """Whether the same prompt always gets the same answer; such a model is asked once."""
+        ...
 
     async def assess(
         self, dossier: Dossier, profile: Profile, problem: str | None = None
@@ -136,9 +142,12 @@ class Qualifier:
         clock: Callable[[], datetime],
         concurrency: int = 4,
         firm_timeout_s: float = 90.0,
+        model_calls: int = 1,
     ) -> None:
         if concurrency < 1:
             raise ValueError("concurrency must be at least 1")
+        if model_calls < 1:
+            raise ValueError("model_calls must be at least 1")
         self._profiles = dict(profiles)
         self._website = website
         self._model = model
@@ -146,6 +155,7 @@ class Qualifier:
         self._clock = clock
         self._semaphore = asyncio.Semaphore(concurrency)
         self._firm_timeout_s = firm_timeout_s
+        self._model_calls = model_calls
 
     @property
     def model_name(self) -> str:
@@ -227,9 +237,7 @@ class Qualifier:
     def _rejected_unread(self, firm: _Firm, reason: str) -> LeadResult:
         """A rejection made without the website or the model. It is stored, so the run's review
         lists it, but made again next run: it rests on the profile and the map, which change."""
-        result = firm.result("rejected", reason)
-        self._save(firm, result, days=0)
-        return result
+        return self._save(firm, firm.result("rejected", reason), days=0)
 
     def _stored_answer(self, firm: _Firm) -> LeadResult | None:
         stored = self._store.find(firm.profile.name, firm.key)
@@ -254,8 +262,7 @@ class Qualifier:
         except SiteError as error:
             reason = _SITE_REASONS[error.kind].format(error=error)
             result = firm.result("rejected", reason, site_error=error.kind)
-            self._save(firm, result, days=profile.recheck_unreachable_after_days)
-            return result
+            return self._save(firm, result, days=profile.recheck_unreachable_after_days)
         if site.key != firm.key and self._store.is_suppressed(site.key):
             return firm.result("skipped", f"on the do-not-contact list (as {site.key})")
         views = [parse_page(page) for page in site.pages]
@@ -265,8 +272,7 @@ class Qualifier:
         missing = missing_required_signal(profile, signals, reachable=reachable)
         if missing is not None:
             result = firm.result("rejected", missing, website=site.url, signals=signals)
-            self._save(firm, result, days=profile.recheck_after_days)
-            return result
+            return self._save(firm, result, days=profile.recheck_after_days)
         dossier = Dossier(
             candidate=firm.candidate,
             category_label=profile.category_label(firm.candidate.category) or "firm",
@@ -275,32 +281,58 @@ class Qualifier:
             signals=signals,
         )
         try:
-            assessment, reply = await self._assess(firm, dossier)
+            (assessment, reply), fits = await self._assess_middle(firm, dossier)
         except _UnansweredError as error:
             return firm.result("skipped", str(error), website=site.url, signals=signals)
         result = self._judge(
             firm, site, texts=texts, signals=signals, assessment=assessment, reply=reply,
-            reachable=reachable,
+            reachable=reachable, fits=fits,
         )  # fmt: skip
-        self._save(firm, result, days=profile.recheck_after_days)
-        return result
+        return self._save(firm, result, days=profile.recheck_after_days)
 
-    async def _assess(self, firm: _Firm, dossier: Dossier) -> tuple[Assessment, ModelReply]:
+    async def _assess_middle(
+        self, firm: _Firm, dossier: Dossier
+    ) -> tuple[tuple[Assessment, ModelReply], list[int]]:
+        """Ask the model `model_calls` times at once and keep the answer with the middle fit,
+        with every answer's fit. Calls that fail are left out; all failing skips the firm. A
+        deterministic model would repeat itself, so it is asked once."""
+        calls = 1 if self._model.deterministic else self._model_calls
+        outcomes = await asyncio.gather(
+            *(self._assess(firm, dossier, call) for call in range(1, calls + 1)),
+            return_exceptions=True,
+        )
+        answers: list[tuple[Assessment, ModelReply]] = []
+        unanswered: list[_UnansweredError] = []
+        for outcome in outcomes:
+            if isinstance(outcome, _UnansweredError):
+                unanswered.append(outcome)
+            elif isinstance(outcome, BaseException):
+                raise outcome  # a bug, not an unanswered call: let it surface
+            else:
+                answers.append(outcome)
+        if not answers:
+            raise unanswered[0]
+        fits = [assessment.fit_score for assessment, _ in answers]
+        return answers[middle_index(fits)], fits
+
+    async def _assess(
+        self, firm: _Firm, dossier: Dossier, call: int
+    ) -> tuple[Assessment, ModelReply]:
         """Ask the model; an invalid answer is retried once with the reason, then given up."""
         problem: str | None = None
         for attempt in (1, 2):
             try:
                 reply = await self._model.assess(dossier, firm.profile, problem)
             except ModelError as error:
-                self._record(firm, attempt, "error", None, str(error))
+                self._record(firm, call, attempt, "error", None, str(error))
                 raise _UnansweredError(f"the model did not answer: {error}") from error
             try:
                 assessment = parse_answer(reply.text)
             except AnswerError as error:
-                self._record(firm, attempt, "invalid", reply, reply.text)
+                self._record(firm, call, attempt, "invalid", reply, reply.text)
                 problem = str(error)
                 continue
-            self._record(firm, attempt, "ok", reply, reply.text)
+            self._record(firm, call, attempt, "ok", reply, reply.text)
             return assessment, reply
         raise _UnansweredError(f"the model's answer was invalid twice: {problem}")
 
@@ -314,6 +346,7 @@ class Qualifier:
         assessment: Assessment,
         reply: ModelReply,
         reachable: bool,
+        fits: Sequence[int],
     ) -> LeadResult:
         profile = firm.profile
         flags: list[str] = []
@@ -350,19 +383,32 @@ class Qualifier:
             flags=flags,
             model=reply.model,
             prompt_version=reply.prompt_version,
+            model_fit=assessment.fit_score,
+            model_fits=list(fits),
         )
 
-    def _save(self, firm: _Firm, result: LeadResult, *, days: int) -> None:
+    def _save(self, firm: _Firm, result: LeadResult, *, days: int) -> LeadResult:
+        """Store a decision; a firm that qualified on its last check and is rejected now is
+        marked dropped, so n8n can take it out of the sales list."""
+        previous = self._store.find(firm.profile.name, firm.key)
+        if (
+            result.status == "rejected"
+            and previous is not None
+            and previous.result.status == "qualified"
+        ):
+            result = result.model_copy(update={"dropped": True})
         self._store.save(
             result,
             profile=firm.profile.name,
             run_id=firm.run_id,
             recheck_after=firm.now + timedelta(days=days),
         )
+        return result
 
     def _record(
         self,
         firm: _Firm,
+        call: int,
         attempt: int,
         outcome: CallOutcome,
         reply: ModelReply | None,
@@ -374,6 +420,7 @@ class Qualifier:
                 key=firm.key,
                 model=reply.model if reply is not None else self._model.name,
                 prompt_version=reply.prompt_version if reply is not None else "",
+                call=call,
                 attempt=attempt,
                 outcome=outcome,
                 input_tokens=reply.input_tokens if reply is not None else 0,

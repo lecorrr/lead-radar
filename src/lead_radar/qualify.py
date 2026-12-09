@@ -277,6 +277,18 @@ def parse_answer(text: str) -> Assessment:
         raise AnswerError(f"the answer does not follow the schema ({problems})") from error
 
 
+def middle_index(fits: Sequence[int]) -> int:
+    """Which of several answers to keep: the one whose fit is in the middle, the lower of two.
+
+    One answer is a noisy judge: two runs of the same 40 firms gave 5 of 17 firms another grade,
+    and one firm a fit 20 points apart. The middle of three answers is not moved by one outlier.
+    """
+    if not fits:
+        raise ValueError("there are no answers to choose from")
+    ranked = sorted(range(len(fits)), key=lambda index: fits[index])
+    return ranked[(len(ranked) - 1) // 2]
+
+
 def normalize_quote(text: str) -> str:
     return collapse(text.translate(_QUOTE_FORMS).casefold())
 

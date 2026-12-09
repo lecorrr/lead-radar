@@ -64,6 +64,10 @@ class OpenAIModel:
     def name(self) -> str:
         return f"openai:{self._model}"
 
+    @property
+    def deterministic(self) -> bool:
+        return False  # its answers to the same prompt vary, so they are asked for more than once
+
     async def assess(
         self, dossier: Dossier, profile: Profile, problem: str | None = None
     ) -> ModelReply:
@@ -119,6 +123,10 @@ class OllamaModel:
     @property
     def name(self) -> str:
         return f"ollama:{self._model}"
+
+    @property
+    def deterministic(self) -> bool:
+        return True  # temperature 0: the same prompt gets the same answer
 
     async def assess(
         self, dossier: Dossier, profile: Profile, problem: str | None = None
@@ -191,6 +199,10 @@ class BaselineModel:
     @property
     def name(self) -> str:
         return f"baseline:{BASELINE_VERSION}"
+
+    @property
+    def deterministic(self) -> bool:
+        return True
 
     async def assess(
         self, dossier: Dossier, profile: Profile, problem: str | None = None

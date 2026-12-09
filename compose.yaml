@@ -10,12 +10,14 @@ x-logging: &logging
 services:
   lead-radar:
     build: .
-    image: lead-radar:0.2.4
+    image: lead-radar:0.3.0
     environment:
       LEAD_RADAR_API_TOKEN: ${LEAD_RADAR_API_TOKEN:?run lead-radar make-env}
       LEAD_RADAR_MODEL: ${LEAD_RADAR_MODEL:-openai}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       LEAD_RADAR_OPENAI_MODEL: ${LEAD_RADAR_OPENAI_MODEL:-gpt-6-luna}
+      # How many times the model judges each firm; the middle answer is kept
+      LEAD_RADAR_MODEL_CALLS: ${LEAD_RADAR_MODEL_CALLS:-3}
       LEAD_RADAR_OLLAMA_URL: ${LEAD_RADAR_OLLAMA_URL:-http://host.docker.internal:11434}
       LEAD_RADAR_OLLAMA_MODEL: ${LEAD_RADAR_OLLAMA_MODEL:-gemma4:12b}
       LEAD_RADAR_DB_PATH: /data/lead-radar.sqlite3

@@ -251,6 +251,9 @@ class LeadResult(BaseModel):
     site_error: SiteErrorKind | None = None  # set when the website could not be read
     model: str | None = None
     prompt_version: str | None = None
+    model_fit: int | None = None  # the fit of the answer kept: the middle one
+    model_fits: list[int] = Field(default_factory=list)  # every answer's fit, in call order
+    dropped: bool = False  # qualified on its last check and not on this one
     checked_at: datetime
 
 
