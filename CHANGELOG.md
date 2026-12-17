@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.4.2 (2026-12-17)
+
+From preparing the recorded demo, where checking a quote on a firm's site by hand failed and a
+B at 68 next to a C at 68 needed explaining.
+
+- A kept reason's quote is now in the site's own words: the model may change the case or the
+  apostrophes when it copies a quote, and the check compares the two leniently, so the quote it
+  wrote could be missing from the page as written. Its place on the page is mapped back from the
+  lenient comparison.
+- Each reason carries a link that opens its page at the quote (a text fragment, `#:~:text=`):
+  current browsers scroll to the quote and highlight it. A quote longer than eight words is
+  named by its first and last four, which highlights all of it.
+- Airtable has two new fields, which `make airtable` adds to an existing table: **Quote link**,
+  the first reason's link, and **Notes**, what a person should know about the decision (a grade
+  the margin kept, answers that split, a reason dropped for a quote not on the site). Both are
+  cleared when a run has none, unlike the other fields, so an old note never outlives its run.
+- `lead-radar doctor` says when the map copy expires: the first search after that downloads a
+  new one, about 23 minutes, so a live run should come before it.
+- Commands no longer print a log line for every HTTP request (httpx and httpcore log at WARNING
+  unless `LEAD_RADAR_LOG_LEVEL=DEBUG`).
+- The README says uv is needed for the setup commands; three comments that still described the
+  answer with the middle fit now describe the middle score.
+
 ## 0.4.1 (2026-12-09)
 
 Docs only: the live measurement of 0.4.0. Two runs of the same 40 Kyiv firms changed 1 decision

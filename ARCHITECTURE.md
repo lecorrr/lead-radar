@@ -8,9 +8,9 @@ n8n "Lead radar" (weekly schedule, or by hand)
                      the area's firms from the OpenStreetMap extract, which the service
                      downloads from Geofabrik about once a week and reads with pyosmium
   ─► Firms to batches (Code) ─► POST /api/v1/qualify, 8 firms per call ─► lead-radar service
-  ─► Leads to Airtable records (Code): qualified leads, and leads that no longer qualify with
-     their priority, pitch and opener cleared ─► upsert to Airtable, 10 per call, merged on
-     "Lead key"
+  ─► Leads to Airtable records (Code): qualified leads with a quote link and notes, and leads
+     that no longer qualify with their priority, pitch and opener cleared ─► upsert to
+     Airtable, 10 per call, merged on "Lead key"
   ─► Digest (Code) ─► "Lead radar · notify" sub-workflow ─► Telegram
 errors in any of them ─► "Lead radar · errors" ─► "Lead radar · notify" ─► Telegram
 ```
@@ -120,7 +120,8 @@ adapter, no service and no wiring.
    themselves, so they are asked once.
 5. **Checks** (`qualify.judge_answer`, on each answer): each reason must quote the website word
    for word (4 words or more, compared after folding case, quotes and dashes), or it is
-   dropped. The pitch must be one the profile offers. An opener with a link, an email, a phone
+   dropped. A kept quote is stored as the site words it, and with a link that opens the page
+   at it (a text fragment, `#:~:text=`). The pitch must be one the profile offers. An opener with a link, an email, a phone
    number, a price or more than 400 characters is replaced with the profile's stock text in
    the site's language. Each of these is a flag. The profile's stock texts (`opener_fallback`:
    uk, ru, en) are also the languages the prompt lets an opener use, and the order sites are

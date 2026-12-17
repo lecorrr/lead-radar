@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from urllib.parse import unquote
 
 import pytest
 from hypothesis import given
@@ -17,6 +18,7 @@ from lead_radar.contracts import (
     Signals,
 )
 from lead_radar.qualify import (
+    LINK_WORDS,
     OPENER_MAX_CHARS,
     AnswerError,
     Judged,
@@ -35,8 +37,10 @@ from lead_radar.qualify import (
     normalize_quote,
     parse_answer,
     parse_website,
+    quote_link,
     score_firm,
 )
+from lead_radar.signals import collapse
 from tests.conftest import make_candidate
 
 
@@ -193,6 +197,55 @@ def test_quotes_survive_only_when_they_are_on_a_page() -> None:
     assert [pain.text for pain in kept] == ["manual entry", "hiring"]
     assert [pain.page_url for pain in kept] == ["https://f.ua/", "https://f.ua/jobs"]
     assert dropped == 3
+
+
+def test_a_kept_quote_is_in_the_sites_own_words_and_links_to_it() -> None:
+    page = PageText("https://f.ua/pro-nas", "Зв’язок\nіз клієнтом — через МЕСЕНДЖЕРИ щодня.")
+    kept, dropped = ground_pains(
+        [ModelPain(pain="chats", evidence="«зв'язок із клієнтом - через месенджери»")], [page]
+    )
+    assert dropped == 0
+    assert kept[0].evidence == "Зв’язок із клієнтом — через МЕСЕНДЖЕРИ"
+    assert kept[0].link == quote_link("https://f.ua/pro-nas", kept[0].evidence)
+
+
+WORD = st.text(alphabet="абвгґєжзиіїйклмнопрстюяABCabc’'«»-", min_size=1, max_size=8)
+GAP = st.sampled_from([" ", "\n", "  ", " ", "\t"])
+
+
+@given(st.lists(WORD, min_size=4, max_size=12), st.data())
+def test_a_found_quote_is_the_pages_wording_of_it(words: list[str], data: st.DataObject) -> None:
+    gaps = data.draw(st.lists(GAP, min_size=len(words) - 1, max_size=len(words) - 1))
+    text = words[0] + "".join(gap + word for gap, word in zip(gaps, words[1:], strict=True))
+    start = data.draw(st.integers(0, len(words) - 4))
+    end = data.draw(st.integers(start + 4, len(words)))
+    asked = " ".join(words[start:end]).upper()
+    kept, _ = ground_pains([ModelPain(pain="p", evidence=asked)], [PageText("https://f.ua/", text)])
+    for pain in kept:
+        assert pain.evidence in collapse(text)
+        assert normalize_quote(pain.evidence) in normalize_quote(asked)
+
+
+def test_a_quote_link_opens_the_page_at_the_quote() -> None:
+    link = quote_link("https://f.ua/pro-nas#team", "ми вносимо їх у BAS вручну")
+    page, _, directive = link.partition("#:~:text=")
+    assert page == "https://f.ua/pro-nas"
+    assert unquote(directive) == "ми вносимо їх у BAS вручну"
+
+
+def test_a_long_quote_is_linked_by_its_first_and_last_words() -> None:
+    wording = "Клієнти надсилають первинні документи, а ми вносимо їх у BAS вручну"
+    words = wording.split(" ")
+    start, end = quote_link("https://f.ua/", wording).split("#:~:text=")[1].split(",")
+    assert unquote(start) == " ".join(words[:LINK_WORDS])
+    assert unquote(end) == " ".join(words[-LINK_WORDS:])
+
+
+@pytest.mark.parametrize("wording", ["акти приймання-передачі", "акти, рахунки", "акти & рахунки"])
+def test_the_separators_of_a_text_fragment_are_escaped(wording: str) -> None:
+    directive = quote_link("https://f.ua/", wording).split("#:~:text=")[1]
+    assert not set(directive) & {"-", ",", "&", " "}
+    assert unquote(directive) == wording
 
 
 def test_typographic_variants_match() -> None:

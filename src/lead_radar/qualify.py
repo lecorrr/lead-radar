@@ -12,6 +12,7 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from urllib.parse import quote as percent_encode
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import ValidationError
@@ -36,6 +37,7 @@ from lead_radar.signals import collapse, is_generic_mailbox
 PROMPT_VERSION = "qualify-v2"
 OPENER_MAX_CHARS = 400
 MIN_EVIDENCE_WORDS = 4
+LINK_WORDS = 4  # a longer quote is linked by its first and last words, to keep the link short
 
 _HOST = re.compile(r"^[a-z0-9.-]+$")
 _URL = re.compile(r"(https?://|www\.)\S+", re.IGNORECASE)
@@ -282,21 +284,88 @@ def normalize_quote(text: str) -> str:
     return collapse(text.translate(_QUOTE_FORMS).casefold())
 
 
+@dataclass(frozen=True)
+class _Page:
+    url: str
+    text: str
+    normalized: str
+    offsets: list[int]  # for each character of normalized, its index in text
+
+
+def _normalize_with_offsets(text: str) -> tuple[str, list[int]]:
+    """normalize_quote(text), with the index in text that each of its characters came from."""
+    chars: list[str] = []
+    offsets: list[int] = []
+    gap = False
+    for index, char in enumerate(text):
+        if char.isspace():
+            gap = bool(chars)
+            continue
+        if gap:
+            chars.append(" ")
+            offsets.append(index)
+            gap = False
+        for folded in char.translate(_QUOTE_FORMS).casefold():
+            chars.append(folded)
+            offsets.append(index)
+    return "".join(chars), offsets
+
+
+def _find_quote(quote: str, pages: Sequence[_Page]) -> tuple[str, str] | None:
+    """The page that holds the quote, and the quote in the site's own wording."""
+    for page in pages:
+        start = page.normalized.find(quote)
+        if start >= 0:
+            first, last = page.offsets[start], page.offsets[start + len(quote) - 1]
+            return page.url, collapse(page.text[first : last + 1])
+    return None
+
+
 def ground_pains(pains: Sequence[ModelPain], texts: Sequence[PageText]) -> tuple[list[Pain], int]:
-    """Keep the reasons whose quote is on one of the pages the model saw; count the rest."""
-    pages = [(text.url, normalize_quote(text.text)) for text in texts]
+    """Keep the reasons whose quote is on one of the pages the model saw; count the rest.
+
+    A kept reason carries the quote as the site words it, since a model may change the case or
+    the apostrophes, and a link that opens the page at the quote.
+    """
+    pages = [_Page(text.url, text.text, *_normalize_with_offsets(text.text)) for text in texts]
     kept: list[Pain] = []
     seen: set[str] = set()
     dropped = 0
     for pain in pains:
         quote = normalize_quote(pain.evidence).strip(_QUOTE_EDGES)
-        page_url = next((url for url, text in pages if quote and quote in text), None)
-        if len(quote.split()) < MIN_EVIDENCE_WORDS or page_url is None or quote in seen:
+        found = _find_quote(quote, pages) if quote else None
+        if len(quote.split()) < MIN_EVIDENCE_WORDS or found is None or quote in seen:
             dropped += 1
             continue
         seen.add(quote)
-        kept.append(Pain(text=pain.pain.strip(), evidence=pain.evidence.strip(), page_url=page_url))
+        page_url, wording = found
+        kept.append(
+            Pain(
+                text=pain.pain.strip(),
+                evidence=wording,
+                page_url=page_url,
+                link=quote_link(page_url, wording),
+            )
+        )
     return kept, dropped
+
+
+def quote_link(page_url: str, wording: str) -> str:
+    """The page, opened at the quote: browsers with text fragments scroll to it and highlight it.
+
+    A longer quote is named by its first and last words, which highlights all of it.
+    """
+    words = wording.split()
+    if len(words) > 2 * LINK_WORDS:
+        directive = f"{_fragment(words[:LINK_WORDS])},{_fragment(words[-LINK_WORDS:])}"
+    else:
+        directive = _fragment(words)
+    return f"{page_url.split('#', 1)[0]}#:~:text={directive}"
+
+
+def _fragment(words: Sequence[str]) -> str:
+    # "-", "," and "&" separate the parts of a text fragment, so they are escaped as well.
+    return percent_encode(" ".join(words), safe="").replace("-", "%2D")
 
 
 def check_opener(

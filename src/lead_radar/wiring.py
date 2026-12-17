@@ -166,7 +166,13 @@ def _check_map(settings: Settings) -> tuple[bool, str]:
     if copy is None:
         return True, f"map: none yet; the first search downloads {settings.map_url}"
     data = f", data of {copy.data_time:%Y-%m-%d %H:%M} UTC" if copy.data_time else ""
-    return True, f"map: {copy.path}, downloaded {copy.downloaded_at:%Y-%m-%d}{data}"
+    # The copy is used until it is this old; the first search after that downloads a new one,
+    # which takes about 23 minutes, so a live run should come before it.
+    renewal = copy.downloaded_at + timedelta(days=settings.map_max_age_days)
+    return True, (
+        f"map: {copy.path}, downloaded {copy.downloaded_at:%Y-%m-%d}{data}; "
+        f"the first search after {renewal:%Y-%m-%d %H:%M} UTC downloads a new one"
+    )
 
 
 async def _check_model(settings: Settings) -> tuple[bool, str]:

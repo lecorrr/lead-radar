@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import re
 from datetime import timedelta
 from pathlib import Path
 
@@ -160,10 +162,26 @@ def test_doctor_shows_the_map_copy_and_fails_on_a_damaged_one(
     (isolated / "map").mkdir()
     copy = write_map(isolated / "map" / "ukraine-latest.osm.pbf")
     assert cli.main(["doctor"]) == 0
-    assert f"ok   map: {copy}, downloaded " in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"ok   map: {copy}, downloaded " in out
+    assert re.search(
+        r"the first search after \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC downloads a new one", out
+    )
     copy.write_bytes(b"cut short")
     assert cli.main(["doctor"]) == 1
     assert "FAIL map: ukraine-latest.osm.pbf is not a readable OSM file" in capsys.readouterr().out
+
+
+def test_request_logs_stay_out_of_a_commands_output(
+    isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LEAD_RADAR_MODEL", "baseline")
+    monkeypatch.setenv("LEAD_RADAR_API_TOKEN", "x" * 32)
+    for name in ("httpx", "httpcore"):
+        monkeypatch.setattr(logging.getLogger(name), "level", logging.NOTSET)
+    cli.main(["doctor"])
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert logging.getLogger("httpcore").level == logging.WARNING
 
 
 def test_doctor_fails_without_an_openai_key(

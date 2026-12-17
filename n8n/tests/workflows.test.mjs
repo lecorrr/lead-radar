@@ -136,6 +136,29 @@ test('qualified leads become Airtable records, ten per item, without empty field
   assert.equal(fields.Checked, '2026-12-05');
   assert.equal('Phone' in fields, false);
   assert.equal('Stage' in fields, false);
+  // Without a link or notes these two are cleared rather than left out, so old ones go.
+  assert.equal(fields['Quote link'], null);
+  assert.equal(fields.Notes, null);
+});
+
+test("the quote link is the first reason's, and the notes are the flags as sentences", () => {
+  const link = 'https://auditplus.com.ua/#:~:text=%D0%B2%D0%BD%D0%BE%D1%81%D1%8F%D1%82%D1%8C';
+  const out = run(codeOf(main, 'Leads to Airtable records'), {
+    input: [{ results: [lead({
+      pains: [
+        { text: 'manual entry', evidence: 'вносять їх у BAS вручну', page_url: 'https://auditplus.com.ua/', link },
+        { text: 'hiring', evidence: 'шукаємо бухгалтера з первинки', page_url: 'https://auditplus.com.ua/jobs', link: 'https://auditplus.com.ua/jobs#:~:text=x' },
+      ],
+      flags: ['grade B kept from the last check: the score 68 is within 5 points of that grade', 'the reasons held in 2 of 3 answers'],
+    })] }],
+    nodes: { Config: [CONFIG] },
+  });
+  const { fields } = out[0].json.records[0];
+  assert.equal(fields['Quote link'], link);
+  assert.equal(
+    fields.Notes,
+    'Grade B kept from the last check: the score 68 is within 5 points of that grade.\nThe reasons held in 2 of 3 answers.',
+  );
 });
 
 test('a lead that no longer qualifies keeps its row, cleared, with the reason', () => {
@@ -158,6 +181,8 @@ test('a lead that no longer qualifies keeps its row, cleared, with the reason', 
     'Pitch': null,
     'Opener': null,
     'Why': 'No longer qualifies (checked 2026-12-05): not the kind of firm the profile is for',
+    'Quote link': null,
+    'Notes': null,
     'Checked': '2026-12-05',
   });
 });

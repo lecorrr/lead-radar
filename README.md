@@ -86,8 +86,9 @@ uv run lead-radar firms --area 421866
 
 ## The whole thing
 
-Docker with Compose, an Airtable account (the free plan is enough), and an OpenAI API key or a
-local Ollama.
+Docker with Compose, [uv](https://docs.astral.sh/uv/) (`make env`, `make airtable` and
+`make n8n-setup` run the command line with it), an Airtable account (the free plan is enough),
+and an OpenAI API key or a local Ollama.
 
 1. **Secrets.** `make env` creates `.env` and fills the API token and n8n's encryption key. Add
    `OPENAI_API_KEY`, `AIRTABLE_TOKEN` and `AIRTABLE_BASE_ID` (see the comments in `.env`), and
@@ -105,8 +106,9 @@ local Ollama.
    downloads the map file: about 890 MB, which took 23 minutes the first time (0.65 MB/s).
    Later runs reuse it for six days.
 
-`docker compose exec lead-radar lead-radar doctor` checks the token, the profiles, the database
-and the model.
+`docker compose exec lead-radar lead-radar doctor` checks the token, the profiles, the database,
+the model and the map file, and says when the map copy expires: the first search after that
+downloads a new one, so plan a live run before it.
 
 ### In Airtable
 
@@ -115,7 +117,9 @@ and the model.
 | Lead key | the site's domain, with the page's path on hosts many firms share (Google Sites, Facebook); the upsert matches on it |
 | Company, Website, Email, Phone, City, Category | role mailboxes and business phones only |
 | Priority, Score | A from 80, B from 70, C from 60 |
-| Pitch, Why, Opener | the service to offer, the reasons with their quotes and page links, a first message |
+| Pitch, Why, Opener | the service to offer, the reasons with their quotes (in the site's own words) and page links, a first message |
+| Quote link | the first reason's page, opened at its quote: current browsers (Chrome, Edge, Brave, Firefox, Safari) scroll to it and highlight it |
+| Notes | what a person should know about the decision: a grade the margin kept, answers that split, a reason dropped for a quote not on the site |
 | Source, Checked | the OpenStreetMap object and the date of the check |
 | Stage | yours: New, Contacted, Meeting, Not interested. The workflow never writes it |
 

@@ -220,8 +220,10 @@ class Pain(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     text: str
-    evidence: str
+    evidence: str  # in the site's own wording
     page_url: str
+    # The page opened at the quote (a text fragment); None in results stored before 0.4.2.
+    link: str | None = None
 
 
 class LeadResult(BaseModel):

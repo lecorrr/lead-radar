@@ -56,8 +56,9 @@ class Settings(BaseSettings):
     web_fixtures: Path | None = None
     user_agent: str = f"lead-radar/{__version__} (+https://github.com/lecorrr/lead-radar)"
     concurrency: int = Field(default=4, ge=1, le=16)
-    # How many times the model judges each firm; the answer with the middle fit is kept. One
-    # answer was too noisy: two runs of the same 40 firms gave 5 of 17 firms another grade.
+    # How many times the model judges each firm, at once. Each answer is judged on its own and
+    # the firm gets the middle score (qualify.combine). One answer was too noisy: two runs of the
+    # same 40 firms gave 5 of 17 firms another grade.
     model_calls: int = Field(default=3, ge=1, le=5)
     firm_timeout_s: float = Field(default=90.0, gt=0, le=600)
     page_timeout_s: float = Field(default=10.0, gt=0, le=60)

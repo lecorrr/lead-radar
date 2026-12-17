@@ -186,6 +186,10 @@ def _settings() -> Settings:
         level=settings.log_level,
         format="%(asctime)s %(levelname)s %(name)s %(message)s",
     )
+    if settings.log_level != "DEBUG":
+        # httpx logs every request at INFO, which buries a command's own output.
+        for name in ("httpx", "httpcore"):
+            logging.getLogger(name).setLevel(logging.WARNING)
     return settings
 
 
