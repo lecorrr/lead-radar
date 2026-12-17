@@ -11,8 +11,11 @@ from pathlib import Path
 import pytest
 
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "lead_radar"
-LOGIC = ("contracts", "signals", "qualify", "review", "osm", "labels", "agreement", "migrations")
-ADAPTERS = ("website", "llm", "store", "osm_extract")
+LOGIC = (
+    "contracts", "signals", "qualify", "review", "osm", "labels", "agreement", "lessons",
+    "migrations",
+)  # fmt: skip
+ADAPTERS = ("website", "llm", "store", "learning_store", "osm_extract")
 IO_LIBRARIES = {
     "httpx", "openai", "sqlite3", "fastapi", "uvicorn", "starlette", "socket", "osmium"
 }  # fmt: skip

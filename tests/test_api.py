@@ -12,6 +12,7 @@ from pydantic import SecretStr
 
 from lead_radar.config import ConfigError, Settings
 from lead_radar.contracts import QualifyRequest, QualifyResponse
+from lead_radar.learning import Learner
 from lead_radar.llm import BaselineModel
 from lead_radar.osm_extract import FirmFinder, MapFile
 from lead_radar.service import Qualifier
@@ -44,10 +45,12 @@ def unavailable(request: httpx.Request) -> httpx.Response:
 
 
 def make_client(qualifier_class: type[Qualifier] = Qualifier, *, map_dir: Path) -> TestClient:
-    """The app with saved websites, the rules baseline, and the map files in `map_dir`; a map
-    server that is down."""
+    """The app with saved websites, the rules baseline (the reviewer too), a database and the
+    map files in `map_dir`; a map server that is down."""
     from lead_radar.api import create_app
     from lead_radar.config import PROFILES_DIR, load_profiles
+
+    database = map_dir / "radar.sqlite3"
 
     @asynccontextmanager
     async def finder_factory(settings: Settings) -> AsyncIterator[FirmFinder]:
@@ -59,7 +62,7 @@ def make_client(qualifier_class: type[Qualifier] = Qualifier, *, map_dir: Path) 
 
     @asynccontextmanager
     async def factory(settings: Settings) -> AsyncIterator[Qualifier]:
-        store = SqliteStore.open(":memory:")
+        store = SqliteStore.open(database)
         async with httpx.AsyncClient(transport=fixture_transport(SITES_DIR)) as http:
             reader = SiteReader(http, user_agent="t", resolver=fixture_resolver(SITES_DIR))
             yield qualifier_class(
@@ -68,8 +71,17 @@ def make_client(qualifier_class: type[Qualifier] = Qualifier, *, map_dir: Path) 
             )  # fmt: skip
         store.close()
 
+    @asynccontextmanager
+    async def learner_factory(settings: Settings) -> AsyncIterator[Learner]:
+        store = SqliteStore.open(database)  # its own connection, as in the service
+        yield Learner(
+            settings, profiles=load_profiles(PROFILES_DIR), store=store, model=BaselineModel(),
+            reviewer=BaselineModel(), clock=Clock(),
+        )  # fmt: skip
+        store.close()
+
     return TestClient(
-        create_app(Settings(api_token=SecretStr(TOKEN)), factory, finder_factory),
+        create_app(Settings(api_token=SecretStr(TOKEN)), factory, finder_factory, learner_factory),
         raise_server_exceptions=False,
     )
 
@@ -97,6 +109,7 @@ def test_health_needs_no_token(client: TestClient) -> None:
         ("GET", "/api/v1/profiles/automation-agency"),
         ("POST", "/api/v1/qualify"),
         ("POST", "/api/v1/firms"),
+        ("POST", "/api/v1/learn"),
     ],
 )
 def test_every_api_route_needs_the_token(
@@ -222,3 +235,35 @@ def test_the_app_will_not_start_without_a_long_token(token: str | None) -> None:
 
     with pytest.raises(ConfigError, match="at least 32 characters"):
         create_app(Settings(api_token=SecretStr(token) if token else None))
+
+
+def test_after_a_run_the_service_learns_and_answers_with_a_note(client: TestClient) -> None:
+    firms = [
+        {**FIRM, "source_id": f"node/{number}", "website": site}
+        for number, site in enumerate(["auditplus.com.ua", "lexpartners.ua", "smartflow.com.ua"])
+    ]
+    body = {"profile": "automation-agency", "run_id": "n8n-7", "candidates": firms}
+    assert client.post("/api/v1/qualify", headers=AUTH, json=body).status_code == 200
+    learn = {
+        "profile": "automation-agency",
+        "run_id": "n8n-7",
+        "outcomes": [{"key": "lexpartners.ua", "stage": "Not a fit"}],
+    }
+    response = client.post("/api/v1/learn", headers=AUTH, json=learn)
+    assert response.status_code == 200
+    report = response.json()
+    assert (report["reviewed"], report["review_model"], report["outcomes"]) == (
+        3,
+        "baseline:rules-v1",
+        1,
+    )
+    # the reviewer agrees with the rules; the outcome says one qualified firm is no fit
+    assert (report["references"], report["agreed"], report["false_leads"]) == (3, 2, 1)
+    assert report["text"].startswith("<b>Lead radar learning</b> · automation-agency")
+
+
+def test_learning_about_an_unknown_profile_is_404(client: TestClient) -> None:
+    body = {"profile": "nope", "run_id": "n8n-7"}
+    response = client.post("/api/v1/learn", headers=AUTH, json=body)
+    assert response.status_code == 404
+    assert "no profile named 'nope'" in response.text

@@ -262,6 +262,80 @@ test('the digest says when no firm was found, and how many firms on the map a ru
   assert.match(some, /Checked 1 of 37 firms on the map \(map data of an unknown date\)/);
 });
 
+// --- learning after the run -------------------------------------------------------------
+
+// Airtable's answer to a GET of the table: one page of rows, and an offset when more follow.
+function page(rows, offset) {
+  const records = rows.map(([key, stage], index) => ({
+    id: `rec${index}`, createdTime: '2026-12-05T09:00:00.000Z',
+    fields: { ...(key ? { 'Lead key': key } : {}), ...(stage ? { Stage: stage } : {}) },
+  }));
+  return offset ? { records, offset } : { records };
+}
+
+function learnRequest(pages) {
+  const [out] = run(codeOf(main, 'Learn request'), {
+    input: pages,
+    nodes: { Config: [CONFIG], 'Firms to batches': [{ profile: 'automation-agency', run_id: 'n8n-42', candidates: [] }] },
+  });
+  return out.json;
+}
+
+test('the learn request carries the run and the stages of every Airtable page', () => {
+  const body = learnRequest([
+    page([['a.ua', 'Meeting'], ['b.ua', 'Not a fit']], 'itr1'),
+    page([['c.ua', 'Meeting'], ['', 'Meeting'], ['d.ua', '']]),
+  ]);
+  assert.deepEqual(body, {
+    profile: 'automation-agency',
+    run_id: 'n8n-42',
+    outcomes: [
+      { key: 'a.ua', stage: 'Meeting' },
+      { key: 'b.ua', stage: 'Not a fit' },
+      { key: 'c.ua', stage: 'Meeting' },
+    ],
+  });
+  assert.deepEqual(learnRequest([page([])]).outcomes, []);
+});
+
+test('when Airtable could not be read, no outcomes are sent and lead-radar keeps its own', () => {
+  assert.equal(learnRequest([{ error: { message: 'The service was not able to process your request' } }]).outcomes, null);
+  assert.equal(learnRequest([page([['a.ua', 'Meeting']], 'itr1'), { error: { message: 'timeout' } }]).outcomes, null);
+  assert.equal(learnRequest([]).outcomes, null);
+});
+
+test("the learning note is lead-radar's text, or why learning did not run, escaped", () => {
+  const js = codeOf(main, 'Learning note');
+  const [sent] = run(js, { input: [{ text: '<b>Lead radar learning</b> · automation-agency\nLessons: no change.' }] });
+  assert.equal(sent.json.text, '<b>Lead radar learning</b> · automation-agency\nLessons: no change.');
+  const [failed] = run(js, { input: [{ error: { message: 'connect ECONNREFUSED <lead-radar>' } }] });
+  assert.equal(failed.json.text, '<b>Lead radar learning</b> did not run: connect ECONNREFUSED &lt;lead-radar&gt;');
+});
+
+test('learning follows the digest, reads only the stages it needs, and cannot fail the run', () => {
+  const next = (name) => main.connections[name].main[0].map((link) => link.node);
+  assert.deepEqual(next('Send digest'), ['Outcomes from Airtable']);
+  assert.deepEqual(next('Outcomes from Airtable'), ['Learn request']);
+  assert.deepEqual(next('Learn request'), ['Learn (lead-radar)']);
+  assert.deepEqual(next('Learn (lead-radar)'), ['Learning note']);
+  assert.deepEqual(next('Learning note'), ['Send learning note']);
+  const node = (name) => main.nodes.find((candidate) => candidate.name === name);
+  // notify returns nothing while no chat id is set; the learning step must still run
+  assert.equal(node('Send digest').alwaysOutputData, true);
+  const outcomes = node('Outcomes from Airtable');
+  assert.equal(outcomes.parameters.method ?? 'GET', 'GET');
+  assert.equal(outcomes.executeOnce, true);
+  assert.match(outcomes.parameters.url, /filterByFormula=\{\{ encodeURIComponent\("OR\(\{Stage\}='Meeting',\{Stage\}='Not a fit'\)"\) \}\}$/);
+  assert.match(outcomes.parameters.url, /fields%5B%5D=Lead%20key&fields%5B%5D=Stage/);
+  assert.equal(outcomes.parameters.options.pagination.pagination.parameters.parameters[0].name, 'offset');
+  const learn = node('Learn (lead-radar)');
+  assert.match(learn.parameters.url, /\/api\/v1\/learn$/);
+  assert.ok(learn.parameters.options.timeout >= 20 * 60 * 1000);
+  for (const name of ['Outcomes from Airtable', 'Learn (lead-radar)']) {
+    assert.equal(node(name).onError, 'continueRegularOutput', name);
+  }
+});
+
 // --- notify and errors ------------------------------------------------------------------
 
 test('notify sends nothing without a chat id and cuts long texts', () => {
@@ -310,10 +384,10 @@ test('every Code node compiles and every $() names a node of its workflow', () =
   }
 });
 
-test('failures go to the error workflow, and both senders call the notify workflow', () => {
+test('failures go to the error workflow, and the three senders call the notify workflow', () => {
   assert.equal(main.settings.errorWorkflow, errors.id);
   const callers = [...main.nodes, ...errors.nodes].filter((node) => node.type === 'n8n-nodes-base.executeWorkflow');
-  assert.equal(callers.length, 2);
+  assert.equal(callers.length, 3);
   for (const caller of callers) assert.equal(caller.parameters.workflowId.value, notify.id);
   assert.equal(notify.settings.errorWorkflow, undefined, 'a failing notify must not call the error workflow that calls it');
 });

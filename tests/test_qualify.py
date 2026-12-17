@@ -11,6 +11,7 @@ from lead_radar.contracts import (
     Assessment,
     Candidate,
     Dossier,
+    Lessons,
     ModelPain,
     PageText,
     Pain,
@@ -18,8 +19,10 @@ from lead_radar.contracts import (
     Signals,
 )
 from lead_radar.qualify import (
+    LESSONS_TEMPLATE,
     LINK_WORDS,
     OPENER_MAX_CHARS,
+    PROMPT_VERSION,
     AnswerError,
     Judged,
     WebsiteError,
@@ -37,6 +40,7 @@ from lead_radar.qualify import (
     normalize_quote,
     parse_answer,
     parse_website,
+    prompt_version,
     quote_link,
     score_firm,
 )
@@ -493,3 +497,24 @@ def test_without_a_last_grade_the_grade_is_the_scores(score: int) -> None:
 
     rules = load_profile(PROFILES_DIR / "automation-agency.yaml").scoring
     assert keep_grade(None, score, rules) == (grade_for(score, rules), False)
+
+
+def test_lessons_are_added_to_the_system_prompt_and_change_nothing_else(profile: Profile) -> None:
+    dossier = Dossier(
+        candidate=make_candidate(),
+        category_label="accounting firm",
+        site_url="https://auditplus.com.ua/",
+        texts=(PageText("https://auditplus.com.ua/", "Ми обробляємо документи."),),
+        signals=signals(),
+    )
+    lessons = Lessons(3, ("A law firm: you qualified it.", "Quotes: copy them exactly."))
+    base_system, base_user = build_messages(dossier, profile)
+    system, user = build_messages(dossier, profile, lessons=lessons)
+    block = LESSONS_TEMPLATE.format(
+        items="- A law firm: you qualified it.\n- Quotes: copy them exactly."
+    )
+    assert block in system
+    assert system.replace(block, "") == base_system
+    assert user == base_user
+    assert "Lessons" not in base_system
+    assert (prompt_version(None), prompt_version(lessons)) == (PROMPT_VERSION, "qualify-v2+L3")

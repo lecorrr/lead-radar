@@ -21,6 +21,7 @@ from openai.types.shared_params import Reasoning
 
 from lead_radar.contracts import (
     Dossier,
+    Lessons,
     ModelError,
     ModelReply,
     PageText,
@@ -28,12 +29,15 @@ from lead_radar.contracts import (
     Profile,
     describe_error,
 )
-from lead_radar.qualify import PROMPT_VERSION, build_answer_schema, build_messages
+from lead_radar.qualify import build_answer_schema, build_messages, prompt_version
 
-# USD per million tokens (input, output), standard tier, checked on 2026-12-05 against
+# USD per million tokens (input, output), standard tier, checked on 2026-12-17 against
 # https://developers.openai.com/api/docs/pricing. A model that is not listed gets no cost.
 OPENAI_PRICES: dict[str, tuple[float, float]] = {
     "gpt-6-luna": (0.10, 0.50),
+    "gpt-6.1-terra": (1.00, 5.00),
+    "gpt-6.2-sol": (2.00, 10.00),
+    "gpt-6.3-astra": (8.00, 40.00),
     "gpt-5.4-nano": (0.20, 1.25),
     "gpt-5.4-mini": (0.75, 4.50),
 }
@@ -69,9 +73,13 @@ class OpenAIModel:
         return False  # its answers to the same prompt vary, so they are asked for more than once
 
     async def assess(
-        self, dossier: Dossier, profile: Profile, problem: str | None = None
+        self,
+        dossier: Dossier,
+        profile: Profile,
+        problem: str | None = None,
+        lessons: Lessons | None = None,
     ) -> ModelReply:
-        system, user = build_messages(dossier, profile, problem)
+        system, user = build_messages(dossier, profile, problem, lessons)
         started = time.perf_counter()
         try:
             response = await self._client.responses.create(
@@ -106,7 +114,7 @@ class OpenAIModel:
         return ModelReply(
             text=text,
             model=self.name,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=prompt_version(lessons),
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             duration_ms=duration_ms,
@@ -129,9 +137,13 @@ class OllamaModel:
         return True  # temperature 0: the same prompt gets the same answer
 
     async def assess(
-        self, dossier: Dossier, profile: Profile, problem: str | None = None
+        self,
+        dossier: Dossier,
+        profile: Profile,
+        problem: str | None = None,
+        lessons: Lessons | None = None,
     ) -> ModelReply:
-        system, user = build_messages(dossier, profile, problem)
+        system, user = build_messages(dossier, profile, problem, lessons)
         body = {
             "model": self._model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -156,7 +168,7 @@ class OllamaModel:
         return ModelReply(
             text=content,
             model=self.name,
-            prompt_version=PROMPT_VERSION,
+            prompt_version=prompt_version(lessons),
             input_tokens=int(data.get("prompt_eval_count") or 0),
             output_tokens=int(data.get("eval_count") or 0),
             duration_ms=round(int(data.get("total_duration") or 0) / 1_000_000),
@@ -205,9 +217,13 @@ class BaselineModel:
         return True
 
     async def assess(
-        self, dossier: Dossier, profile: Profile, problem: str | None = None
+        self,
+        dossier: Dossier,
+        profile: Profile,
+        problem: str | None = None,
+        lessons: Lessons | None = None,
     ) -> ModelReply:
-        del problem  # the rules always answer in the schema
+        del problem, lessons  # the rules always answer in the schema, and learn nothing
         sentences = _sentences(dossier.texts)
         lowered = " ".join(text.text for text in dossier.texts).casefold()
         pitch, evidence = _best_pitch(profile.pitches, sentences)

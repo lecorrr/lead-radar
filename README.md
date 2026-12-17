@@ -6,7 +6,9 @@ Every week n8n asks a small Python service for the professional-services firms o
 OpenStreetMap extract. The service reads each firm's own website and has a model judge it
 against the agency's ideal customer, and the qualified firms land in Airtable with a score, a
 reason backed by a quote from their site, the service to offer them, and a first message for a
-person to send. A summary goes to Telegram.
+person to send. A summary goes to Telegram. After each run it learns from its mistakes: a
+stronger model judges some of the run's firms again, the stages people set in Airtable count
+too, and the model gets short lessons in its prompt when a test shows they do no harm.
 
 The domain is a profile, a YAML file: the same engine finds leads for a recruiting agency with
 `recruiting-agency.yaml`.
@@ -35,6 +37,11 @@ The domain is a profile, a YAML file: the same engine finds leads for a recruiti
 - **Writes leads to Airtable** with an upsert on the site's domain, so a firm found again is
   updated, never duplicated, and the stage a person gave it stays. A lead that no longer
   qualifies keeps its row, with its priority, pitch and opener cleared and the reason given.
+- **Learns from its mistakes.** After each run a stronger model judges the run's unsure firms
+  again on the pages they were judged on, and a lead's Stage in Airtable (Meeting, Not a fit)
+  says what it turned out to be. Code turns the mistakes into short lessons for the model's
+  prompt, written from fixed facts and never from page text, and keeps a lesson set only if it
+  makes no more mistakes on firms its lessons were not drawn from.
 - **Never contacts anyone.** A person reads the reason and sends the first message.
 - **Comes with an eval**: 17 firms with saved websites and the outcome a person expects,
   including a prompt injection, a competitor, a one-person practice and a site that must not be
@@ -51,7 +58,12 @@ n8n, every Monday 07:40 (or "Run now")
                            ─► decision: the middle score, if most answers back the lead
   ─► qualified, and leads that no longer qualify ─► Airtable upsert, 10 per call
   ─► Telegram summary
-  any failure ─► error workflow ─► Telegram alert
+  ─► Airtable: the leads whose Stage is Meeting or Not a fit
+  ─► lead-radar /api/v1/learn
+                           store the stages ─► reviewer judges up to 10 firms again
+                           ─► decisions against the references ─► lessons drawn and tested
+  ─► Telegram learning note
+  any failure ─► error workflow ─► Telegram alert (a failed learning step only says so in the note)
 ```
 
 [ARCHITECTURE.md](ARCHITECTURE.md) has the modules, the data flow, the threat model and how to
@@ -73,6 +85,13 @@ and one firm, in full:
 echo '[{"source":"manual","source_id":"1","name":"Аудит Плюс","category":"office=accountant","website":"auditplus.com.ua"}]' > /tmp/firms.json
 LEAD_RADAR_WEB_FIXTURES=$PWD/evals/sites LEAD_RADAR_DB_PATH=/tmp/demo.sqlite3 \
   uv run lead-radar qualify --input /tmp/firms.json --model baseline --json
+```
+
+and the learning step on that run, with the rules as the reviewer too:
+
+```
+LEAD_RADAR_MODEL=baseline LEAD_RADAR_REVIEWER=baseline LEAD_RADAR_DB_PATH=/tmp/demo.sqlite3 \
+  uv run lead-radar learn
 ```
 
 The firms of a city, straight from the map (the first time this downloads about 890 MB into
@@ -121,10 +140,14 @@ downloads a new one, so plan a live run before it.
 | Quote link | the first reason's page, opened at its quote: current browsers (Chrome, Edge, Brave, Firefox, Safari) scroll to it and highlight it |
 | Notes | what a person should know about the decision: a grade the margin kept, answers that split, a reason dropped for a quote not on the site |
 | Source, Checked | the OpenStreetMap object and the date of the check |
-| Stage | yours: New, Contacted, Meeting, Not interested. The workflow never writes it |
+| Stage | yours: New, Contacted, Meeting, Not interested, Not a fit. The workflow never writes it; after each run it reads Meeting and Not a fit back for [learning](#learning-from-mistakes) |
 
 A grid view filtered on an empty Stage, sorted by Score, is the week's work. Airtable's *Share
 view* gives a read-only link.
+
+A table made before 0.6.0 lacks the Stage choice *Not a fit*. `make airtable` says so, since
+Airtable's API cannot add a choice to a field: type *Not a fit* into any Stage cell and Airtable
+offers to add it.
 
 A lead that no longer qualifies when it is checked again keeps its row: Priority, Pitch and
 Opener are cleared, so nobody sends an old opener, and Why says why and when. The Telegram
@@ -340,6 +363,71 @@ With 40 labelled firms the interval for agreement is 20 to 30 points wide (34 of
 93%), and wider for precision and recall, which count fewer firms. A change smaller than the
 interval is not an improvement.
 
+## Learning from mistakes
+
+Nobody has to label anything for this. After each run n8n asks the service to learn from the
+run, and a short note follows the summary in Telegram:
+
+```
+Lead radar learning · automation-agency
+Reviewed 10 firm(s) with openai:gpt-6.2-sol on their saved pages ($0.41).
+Airtable: 3 lead(s) with a Stage.
+This run against the references: 9 of 11 alike; 1 qualified that are not leads, 1 leads rejected.
+Lessons: set 2 is in use now (on 7 firms its lessons were not drawn from: 2 mistake(s), 4 with the lessons in use, $0.02).
+```
+
+(The figures are an example; a real note shows the run's own.)
+
+1. **What the agency found.** n8n reads the leads whose Stage is *Meeting* (a lead) or *Not a
+   fit* (not one) and sends them along. The other stages say nothing about the fit: a firm can
+   be not interested this year and still be the right kind of firm.
+2. **A second opinion.** A stronger model, `gpt-6.2-sol` reasoning at length, judges up to 10
+   of the run's firms again, alone and on the pages they were judged on: first the firms the
+   decision was unsure about (answers on both sides of the qualify line, a score within 10 of
+   it, a reason dropped), then a few drawn at random, since a confident decision can be wrong
+   too. A firm is reviewed once, and a firm a person labelled is not reviewed.
+3. **References.** Each firm's reference is a person's label if there is one, else the
+   agency's Stage, else the reviewer's latest decision. The run's decisions are counted
+   against them.
+4. **Checks code can prove.** When 15% of the run's firms had a reason dropped because its quote
+   is not on the site, or 5% of the model's answers did not parse, a fixed lesson about it is
+   added.
+5. **Lessons.** Each mistake becomes one line for the model's prompt, written by code from fixed
+   facts: the kind of firm, what the model decided (score, size, fit), and what the reference
+   found. Nothing from a website or from a model's text reaches the prompt this way. At most 8,
+   the newest mistakes first.
+6. **A test before use.** Firms fall into two halves by a hash of their key. Lessons come only
+   from one half; the other half's firms with a reference (the newest 30) are judged again on
+   their saved pages, once with the lessons in use and once with the new set. The new set is
+   used only if it makes no more mistakes there; a mistake is a decision against the reference,
+   or a reason dropped for a quote not on the site. With fewer than 5 such firms the set waits.
+
+The decisions say which lessons they were made with: the prompt version becomes
+`qualify-v2+L3` for lesson set 3. Without lessons the prompt is exactly that of 0.5.0.
+
+```
+docker compose exec lead-radar lead-radar lessons
+```
+
+lists the lesson sets, newest first, with their tests and where each lesson came from.
+`lessons off` stops the set in use; those lessons are not used again, and the model goes without
+lessons until a new set passes its test. `learn` runs the step by hand for the latest run
+(`--run` for another, `--reviews 0` to skip the reviewer).
+
+| Setting in `.env` | Default | |
+|---|---|---|
+| `LEAD_RADAR_REVIEWER` | `auto` | `openai`, `baseline` (the rules, for tests), `off`; `auto` is `openai` when `OPENAI_API_KEY` is set, else `off` |
+| `LEAD_RADAR_REVIEWER_OPENAI_MODEL` | `gpt-6.2-sol` | $2 per million tokens in and $10 out, 20 times `gpt-6-luna` |
+| `LEAD_RADAR_REVIEWER_REASONING_EFFORT` | `high` | |
+| `LEAD_RADAR_REVIEWER_MAX_OUTPUT_TOKENS` | 16000 | reasoning included, so at most $0.16 a firm |
+| `LEAD_RADAR_REVIEW_LIMIT` | 10 | firms reviewed per run; 0 leaves the reviewer out |
+
+**Cost, estimated:** a firm's pages are about 3,450 tokens, so a review costs about $0.007 in
+and, for 2,000 to 6,000 tokens of reasoning and answer, $0.02 to $0.06 out: roughly $0.30 to
+$0.70 for 10 firms. This has not been measured yet; the note gives each run's real cost. A
+test, run only when a new lesson set is drawn, asks `gpt-6-luna` about up to 30 firms twice:
+about $0.10.
+
 ## Data and the rules it keeps
 
 - **OpenStreetMap** data is open under the ODbL: use is free with the attribution
@@ -356,10 +444,11 @@ interval is not an improvement.
 - **Personal data**: company-level data only. Role mailboxes, business phones, no names of
   people. Each lead keeps its source and the date of the check.
 - **Saved pages**: the HTML each firm was judged on is kept, compressed, for the last 5 runs and
-  for labelled firms. HTML compresses about tenfold, so a firm's pages take tens of kilobytes.
+  for labelled and reviewed firms. HTML compresses about tenfold, so a firm's pages take tens
+  of kilobytes.
 - **Do not contact**: `lead-radar dnc add <site>` blocks a site and deletes what was stored about
-  it, its saved pages and label included (delete its Airtable row by hand). `dnc list` and
-  `dnc remove` manage the list.
+  it, its saved pages, label, reviews, Stage and the lessons drawn from it included (delete its
+  Airtable row by hand). `dnc list` and `dnc remove` manage the list.
 - **Nothing is sent automatically.** Before a first message to a firm in the EU, the agency needs
   its legal basis (usually a documented legitimate interest) and an opt-out in the message.
 
@@ -388,6 +477,10 @@ interval is not an improvement.
   answer.
 - A reason's quote must be on the site, but nothing checks that it supports the reason: a
   slogan can stand in for evidence. The person reading the lead is that check.
+- Nothing checks the reviewer. Until people set stages or labels, its decisions are most of the
+  references, so the lessons teach the model to judge as the reviewer does, and a test can only
+  show that a lesson set does no harm against those references. A firm on the test half needs a
+  reference before it can test anything, so the first lesson sets may wait a few runs.
 - Text hidden by a page's stylesheet, rather than by its markup, reaches the model. The quote
   check and the person reading the reasons are the guard against what it says.
 - Each call to the service works its firms within the request: up to 8 firms, about 90 s at
@@ -408,15 +501,20 @@ src/lead_radar/
   website.py       reads a site: robots.txt, public addresses, limits; saved sites for tests
   llm.py           OpenAI, Ollama and the rules baseline
   store.py         SQLite: each firm's latest check, every run's decisions, do-not-contact,
-                   model call traces, the pages each firm was judged on, labels
+                   model call traces, the pages each firm was judged on, labels, the lessons
+                   in use
+  learning_store.py  the learning step's records: reviews, Stages, lesson sets and their tests
   migrations.py    the database schema, as numbered migrations
   service.py       one batch of firms, end to end
   review.py        a run as text for a person, and what changed between two runs (pure)
   labels.py        the label sheet: CSV out, labels back in (pure)
   agreement.py     decisions against labels: precision, recall, differences (pure)
   labelling.py     the labels commands' work, between the store and the sheet
+  lessons.py       references, mistakes, lessons and the test that keeps them (pure)
+  learning.py      the learning step: stages, the reviewer, the test runs on saved pages
   evaluation.py    the eval on saved websites, and the labelled-firm eval on saved pages
-  api.py, cli.py   the HTTP API for n8n, and the lead-radar command
+  api.py, cli.py   the HTTP API for n8n, and the lead-radar command (cli_learning.py has the
+                   labels, learn and lessons commands; cli_common.py what they share)
   wiring.py, config.py, airtable.py, n8n.py
   profiles/        automation-agency.yaml, recruiting-agency.yaml
 n8n/workflows/     Lead radar, Lead radar · notify, Lead radar · errors

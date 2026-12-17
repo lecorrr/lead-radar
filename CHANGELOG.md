@@ -1,5 +1,42 @@
 # Changelog
 
+## 0.6.0 (2026-12-17)
+
+0.5.0 measured the decisions against a person's labels, but labelling needs someone who knows
+the agency's customers. This version learns from its mistakes without one: a stronger model
+judges some of each run's firms again, the stages people set in Airtable count as outcomes, and
+the mistakes become short lessons in the model's prompt once a test shows they do no harm.
+
+- After each run n8n reads the leads whose Stage is *Meeting* or *Not a fit* from Airtable
+  (page by page) and posts them with the run's id to the new `/api/v1/learn`. A learning note
+  follows the summary in Telegram. Reading Airtable and learning continue on error, so a
+  failure there only shows in the note; the run's leads are in Airtable already.
+- The reviewer, `gpt-6.2-sol` reasoning `high` by default, judges up to 10 of the run's firms
+  again on the pages they were judged on: the unsure ones first, then a few at random. A firm is
+  reviewed once. `LEAD_RADAR_REVIEWER` (`auto`, `openai`, `baseline`, `off`) and
+  `LEAD_RADAR_REVIEW_LIMIT` set it; `auto` uses OpenAI when its key is set.
+- Each firm's reference is a person's label, else its Stage, else the latest review. The note
+  counts the run's decisions against them, and the code's own checks: reasons dropped for a quote
+  not on the site, answers that did not parse.
+- Mistakes become lessons, one line each, written by code from fixed facts (the kind of firm,
+  what the model decided, what the reference found) and never from page or model text. Lessons
+  come from one half of the firms only; a new set is judged on the other half, on saved pages,
+  against the set in use, and is used only if it makes no more mistakes. Decisions made with
+  lessons carry the set in their prompt version (`qualify-v2+L3`); without lessons the prompt is
+  exactly that of 0.5.0.
+- `lead-radar lessons` lists the lesson sets with their tests; `lessons off` stops the set in
+  use. `lead-radar learn` runs the step by hand. `doctor` names the reviewer and the lessons in
+  use.
+- Airtable's Stage has a new choice, *Not a fit*. `make airtable` creates it in a new table and
+  names it for an existing one, where it is added by hand (Airtable's API cannot add a choice).
+- Pages a review points at are kept past the last 5 runs. `dnc add` also deletes a firm's
+  reviews, its Stage and the lessons drawn from it.
+- Settings that `.env.example` documents but `compose.yaml` did not pass into the container now
+  reach it: `LEAD_RADAR_OPENAI_REASONING_EFFORT`, `LEAD_RADAR_CONCURRENCY`,
+  `LEAD_RADAR_LOG_LEVEL`, and the new reviewer settings. A test keeps the two files in step.
+- The database has a new migration, which runs on start. The workflows changed: run
+  `make n8n-setup` again.
+
 ## 0.5.0 (2026-12-17)
 
 The eval's 17 cases show that the pipeline and its checks work, but they were written for this

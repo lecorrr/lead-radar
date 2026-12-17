@@ -32,6 +32,7 @@ class ConfigError(Exception):
 
 
 ModelKind = Literal["openai", "ollama", "baseline"]
+ReviewerKind = Literal["auto", "openai", "baseline", "off"]
 
 
 class Settings(BaseSettings):
@@ -60,6 +61,17 @@ class Settings(BaseSettings):
     # the firm gets the middle score (qualify.combine). One answer was too noisy: two runs of the
     # same 40 firms gave 5 of 17 firms another grade.
     model_calls: int = Field(default=3, ge=1, le=5)
+    # The reviewer: a stronger model that judges some of each run's firms again, on their saved
+    # pages, when lead-radar learns from the run (learning.py). Its decision counts as right
+    # where no person or outcome says otherwise. "auto" is OpenAI when OPENAI_API_KEY is set,
+    # else off; "off" learns from outcomes and the code's checks alone.
+    reviewer: ReviewerKind = "auto"
+    reviewer_openai_model: str = "gpt-6.2-sol"
+    reviewer_reasoning_effort: ReasoningEffort = "high"
+    # reasoning counts as output, and high effort reasons at length
+    reviewer_max_output_tokens: int = Field(default=16000, ge=200, le=64000)
+    # firms reviewed after each run: the unsure ones first, then a few at random
+    review_limit: int = Field(default=10, ge=0, le=100)
     firm_timeout_s: float = Field(default=90.0, gt=0, le=600)
     page_timeout_s: float = Field(default=10.0, gt=0, le=60)
     max_pages: int = Field(default=3, ge=1, le=5)

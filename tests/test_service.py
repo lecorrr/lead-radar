@@ -13,17 +13,20 @@ import pytest
 from lead_radar.contracts import (
     Dossier,
     Label,
+    Lesson,
+    Lessons,
     ModelError,
     ModelReply,
     Profile,
     QualifyRequest,
     Site,
 )
+from lead_radar.learning_store import LearningStore
 from lead_radar.llm import BaselineModel
 from lead_radar.service import UnknownProfileError
 from lead_radar.store import SqliteStore
 from lead_radar.website import SiteReader, fixture_resolver, fixture_transport
-from tests.conftest import Clock, make_candidate, make_qualifier
+from tests.conftest import NOW, Clock, make_candidate, make_qualifier
 
 GOOD_ANSWER = {
     "firm_type": "accounting firm",
@@ -48,6 +51,7 @@ class ScriptedModel:
     def __init__(self, *answers: str | Exception, delay_s: float = 0.0) -> None:
         self._answers = list(answers)
         self.calls: list[str | None] = []
+        self.lessons: list[Lessons | None] = []
         self._delay_s = delay_s
 
     @property
@@ -59,10 +63,15 @@ class ScriptedModel:
         return False
 
     async def assess(
-        self, dossier: Dossier, profile: Profile, problem: str | None = None
+        self,
+        dossier: Dossier,
+        profile: Profile,
+        problem: str | None = None,
+        lessons: Lessons | None = None,
     ) -> ModelReply:
         del dossier, profile
         self.calls.append(problem)
+        self.lessons.append(lessons)
         if self._delay_s:
             await asyncio.sleep(self._delay_s)
         answer = self._answers.pop(0)
@@ -449,14 +458,18 @@ async def test_firms_run_at_most_concurrency_at_a_time(
 
     class SlowBaseline(BaselineModel):
         async def assess(
-            self, dossier: Dossier, profile: Profile, problem: str | None = None
+            self,
+            dossier: Dossier,
+            profile: Profile,
+            problem: str | None = None,
+            lessons: Lessons | None = None,
         ) -> ModelReply:
             nonlocal running, peak
             running += 1
             peak = max(peak, running)
             await asyncio.sleep(0.01)
             running -= 1
-            return await super().assess(dossier, profile, problem)
+            return await super().assess(dossier, profile, problem, lessons)
 
     sites = [
         "auditplus.com.ua",
@@ -687,12 +700,65 @@ async def test_a_deterministic_model_is_asked_once(
 
     class CountingBaseline(BaselineModel):
         async def assess(
-            self, dossier: Dossier, profile: Profile, problem: str | None = None
+            self,
+            dossier: Dossier,
+            profile: Profile,
+            problem: str | None = None,
+            lessons: Lessons | None = None,
         ) -> ModelReply:
             nonlocal calls
             calls += 1
-            return await super().assess(dossier, profile, problem)
+            return await super().assess(dossier, profile, problem, lessons)
 
     qualifier = make_qualifier(profiles, reader, store, model=CountingBaseline(), model_calls=3)
     (result,) = (await qualifier.qualify(request(make_candidate()))).results
     assert (calls, len(result.model_fits)) == (1, 1)
+
+
+async def test_the_lessons_in_use_go_with_every_call_to_the_model(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    lesson = Lesson("A law firm: you qualified it (score 74).", "review", "lexpartners.ua", "r0")
+    in_use = LearningStore(store).save_lesson_set(
+        "automation-agency", "r0", [lesson], status="active", test=None, now=NOW
+    )
+    model = ScriptedModel(answer(), answer(), answer())
+    qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
+    await qualifier.qualify(request(make_candidate()))
+    assert model.lessons == [Lessons(in_use.id, (lesson.text,))] * 3
+
+
+async def test_without_lessons_the_model_is_asked_as_before(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    LearningStore(store).save_lesson_set(
+        "another-profile", "r0", [Lesson("x", "check")], status="active", test=None, now=NOW
+    )
+    model = ScriptedModel(answer())
+    await make_qualifier(profiles, reader, store, model=model).qualify(request(make_candidate()))
+    assert model.lessons == [None]
+
+
+async def test_a_decision_keeps_the_fit_and_the_reasons_dropped_in_all_answers(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    invented = {"pain": "invented", "evidence": "ми обробляємо мільйон документів на день"}
+    model = ScriptedModel(
+        answer(pains=[*GOOD_ANSWER["pains"], invented]),  # type: ignore[list-item]
+        answer(fits_profile=False, fit_score=40),
+        answer(pains=[*GOOD_ANSWER["pains"], invented, invented]),  # type: ignore[list-item]
+    )
+    qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
+    (result,) = (await qualifier.qualify(request(make_candidate()))).results
+    assert (result.fits_profile, result.unbacked) == (True, 3)
+    stored = store.check("run-1", "automation-agency", result.key)
+    assert stored is not None
+    assert (stored.fits_profile, stored.unbacked) == (True, 3)
+
+
+async def test_a_rule_decision_says_nothing_about_the_fit(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    candidate = make_candidate(website=None, name="Без сайту")
+    (result,) = (await make_qualifier(profiles, reader, store).qualify(request(candidate))).results
+    assert (result.fits_profile, result.unbacked) == (None, 0)

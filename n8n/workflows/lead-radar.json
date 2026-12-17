@@ -321,6 +321,141 @@
       "position": [
         2200,
         300
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Config').first().json.airtable_url }}/v0/{{ $('Config').first().json.airtable_base_id }}/{{ encodeURIComponent($('Config').first().json.airtable_table) }}?pageSize=100&fields%5B%5D=Lead%20key&fields%5B%5D=Stage&filterByFormula={{ encodeURIComponent(\"OR({Stage}='Meeting',{Stage}='Not a fit')\") }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "airtableTokenApi",
+        "options": {
+          "timeout": 30000,
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "offset",
+                    "value": "={{ $response.body.offset }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.offset }}",
+              "limitPagesFetched": true,
+              "maxRequests": 100,
+              "requestInterval": 250
+            }
+          }
+        }
+      },
+      "id": "74986ec9-a60d-5555-89ed-cc34f7a8910d",
+      "name": "Outcomes from Airtable",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        300
+      ],
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "LeadRadarAirt001",
+          "name": "Airtable (lead radar)"
+        }
+      },
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// What lead-radar learns from after the run: the run's id and, from Airtable, each lead whose\n// Stage says what it turned out to be (Meeting: a lead; Not a fit: not one).\n// When Airtable could not be read, outcomes is null and lead-radar keeps the outcomes it has;\n// an empty list means that no lead has such a stage any more.\nconst config = $('Config').first().json;\nconst runId = $('Firms to batches').first().json.run_id;\nconst pages = $input.all().map((item) => item.json);\nconst read = pages.length > 0 && pages.every((page) => page.error === undefined && Array.isArray(page.records));\nconst outcomes = read\n  ? pages\n    .flatMap((page) => page.records)\n    .map((row) => ({ key: String((row.fields || {})['Lead key'] || ''), stage: String((row.fields || {}).Stage || '') }))\n    .filter((outcome) => outcome.key !== '' && outcome.stage !== '')\n  : null;\nreturn [{ json: { profile: config.profile, run_id: runId, outcomes } }];\n"
+      },
+      "id": "25a36fe7-ed35-5abb-8514-64a9f0857ad6",
+      "name": "Learn request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Config').first().json.lead_radar_url }}/api/v1/learn",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 2400000
+        }
+      },
+      "id": "5dacf314-57ea-5bb0-a2a2-c956c0329e8d",
+      "name": "Learn (lead-radar)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "LeadRadarApi0001",
+          "name": "Lead radar API"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 30000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// The learning step's note for Telegram. When lead-radar could not learn, a line says why: the\n// run's leads are in Airtable already, so the run itself does not fail.\nfunction escape(text) {\n  return String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n}\nconst answer = $input.first().json;\nif (typeof answer.text === 'string' && answer.text !== '') {\n  return [{ json: { text: answer.text } }];\n}\nconst error = answer.error || {};\nconst why = error.message || error.description || JSON.stringify(answer);\nreturn [{ json: { text: `<b>Lead radar learning</b> did not run: ${escape(String(why).slice(0, 300))}` } }];\n"
+      },
+      "id": "d3e0f42f-bfe8-5978-b73b-4e506c42037d",
+      "name": "Learning note",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "LeadRadarNotify1",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "d4c2c565-78d3-583c-b5b8-476e0f5e7c51",
+      "name": "Send learning note",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        3300,
+        300
       ]
     }
   ],
@@ -436,6 +571,61 @@
         [
           {
             "node": "Send digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send digest": {
+      "main": [
+        [
+          {
+            "node": "Outcomes from Airtable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outcomes from Airtable": {
+      "main": [
+        [
+          {
+            "node": "Learn request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Learn request": {
+      "main": [
+        [
+          {
+            "node": "Learn (lead-radar)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Learn (lead-radar)": {
+      "main": [
+        [
+          {
+            "node": "Learning note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Learning note": {
+      "main": [
+        [
+          {
+            "node": "Send learning note",
             "type": "main",
             "index": 0
           }

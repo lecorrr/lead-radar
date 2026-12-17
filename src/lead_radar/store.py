@@ -1,6 +1,8 @@
 """SQLite: which firms were checked and when to look at them again, the do-not-contact list, a
 trace of every model call (model, prompt version, tokens, time, cost, the raw answer), the pages
-each firm was judged on, and a person's labels. The schema is in migrations.py.
+each firm was judged on, a person's labels, and the lessons in use. The schema is in
+migrations.py; the learning step's records (reviews, outcomes, lesson sets) are written through
+learning_store.py on the same database.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ from lead_radar.contracts import (
     Candidate,
     Label,
     LeadResult,
+    Lessons,
     Page,
     RunReview,
     Site,
@@ -118,6 +121,12 @@ class SqliteStore:
     def _transaction(self) -> Iterator[sqlite3.Connection]:
         with self._lock, self._conn:
             yield self._conn
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """One transaction on this database, for the records kept beside these tables."""
+        with self._transaction() as conn:
+            yield conn
 
     def migrate(self) -> int:
         """Run the migrations this database has not had; returns how many ran."""
@@ -223,7 +232,8 @@ class SqliteStore:
 
     def suppress(self, key: str, *, note: str, now: datetime) -> int:
         """Put a firm on the do-not-contact list and delete what is stored about it: its latest
-        check, its history, the model's answers about it, its saved pages and its label.
+        check, its history, the model's answers about it, its saved pages, its label, its
+        reviews, its Airtable outcome and the lessons drawn from it.
 
         Returns the number of latest checks deleted, one per profile that had checked it.
         """
@@ -234,9 +244,24 @@ class SqliteStore:
                 (key, now.isoformat(), note),
             )
             deleted = conn.execute("DELETE FROM firms WHERE key = ?", (key,)).rowcount
-            for table in ("checks", "model_calls", "snapshots", "labels"):
+            tables = ("checks", "model_calls", "snapshots", "labels", "reviews", "outcomes")
+            for table in tables:
                 # the table names are this tuple's constants; the key is bound
                 conn.execute(f"DELETE FROM {table} WHERE key = ?", (key,))  # noqa: S608
+            # and the lessons drawn from the firm; a lesson from the code checks has no key
+            conn.execute(
+                """
+                UPDATE lesson_sets SET lessons_json = (
+                    SELECT json_group_array(json(value)) FROM json_each(lesson_sets.lessons_json)
+                    WHERE json_extract(value, '$.key') IS NOT ?
+                )
+                WHERE EXISTS (
+                    SELECT 1 FROM json_each(lesson_sets.lessons_json)
+                    WHERE json_extract(value, '$.key') = ?
+                )
+                """,
+                (key, key),
+            )
         return int(deleted)
 
     def unsuppress(self, key: str) -> bool:
@@ -277,13 +302,15 @@ class SqliteStore:
                 ),
             )
 
-    def run_cost(self, run_id: str) -> tuple[int, int, float]:
-        """Tokens in, tokens out and USD spent by the model calls of one run."""
+    def run_cost(self, run_id: str, key: str | None = None) -> tuple[int, int, float]:
+        """Tokens in, tokens out and USD spent by the model calls of one run, or of one firm
+        in it."""
         with self._transaction() as conn:
             row = conn.execute(
                 "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), "
-                "COALESCE(SUM(cost_usd), 0.0) FROM model_calls WHERE run_id = ?",
-                (run_id,),
+                "COALESCE(SUM(cost_usd), 0.0) FROM model_calls "
+                "WHERE run_id = ? AND (? IS NULL OR key = ?)",
+                (run_id, key, key),
             ).fetchone()
         return int(row[0]), int(row[1]), float(row[2])
 
@@ -366,6 +393,11 @@ class SqliteStore:
                         WHERE labels.run_id = snapshots.run_id
                           AND labels.profile = snapshots.profile AND labels.key = snapshots.key
                     )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM reviews
+                        WHERE reviews.run_id = snapshots.run_id
+                          AND reviews.profile = snapshots.profile AND reviews.key = snapshots.key
+                    )
                     """,
                     (SNAPSHOT_RUNS_KEPT - 1,),
                 )
@@ -386,6 +418,58 @@ class SqliteStore:
                     _pack_site(snapshot.site),
                 ),
             )
+
+    def snapshot(self, run_id: str, profile: str, key: str) -> Snapshot | None:
+        """The pages a firm was judged on in one run."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM snapshots WHERE run_id = ? AND profile = ? AND key = ?",
+                (run_id, profile, key),
+            ).fetchone()
+        return None if row is None else _snapshot(row)
+
+    def latest_snapshot(self, profile: str, key: str) -> Snapshot | None:
+        """The newest pages a firm was judged on, in any run."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT * FROM snapshots WHERE profile = ? AND key = ? "
+                "ORDER BY saved_at DESC LIMIT 1",
+                (profile, key),
+            ).fetchone()
+        return None if row is None else _snapshot(row)
+
+    def check(self, run_id: str, profile: str, key: str) -> LeadResult | None:
+        """One run's decision about one firm."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT result_json FROM checks WHERE run_id = ? AND profile = ? AND key = ?",
+                (run_id, profile, key),
+            ).fetchone()
+        return None if row is None else LeadResult.model_validate_json(row[0])
+
+    def answer_counts(self, run_id: str) -> tuple[int, int]:
+        """The model's answers in a run, retries included, and how many did not parse; a call
+        that failed brought no answer."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*), COALESCE(SUM(outcome = 'invalid'), 0) FROM model_calls "
+                "WHERE run_id = ? AND outcome IN ('ok', 'invalid')",
+                (run_id,),
+            ).fetchone()
+        return int(row[0]), int(row[1])
+
+    def active_lessons(self, profile: str) -> Lessons | None:
+        """The lessons the model is shown for a profile; None when no set is in use."""
+        with self._transaction() as conn:
+            row = conn.execute(
+                "SELECT id, lessons_json FROM lesson_sets WHERE profile = ? AND status = 'active' "
+                "ORDER BY id DESC LIMIT 1",
+                (profile,),
+            ).fetchone()
+        if row is None:
+            return None
+        texts = tuple(str(item["text"]) for item in json.loads(row[1]))
+        return Lessons(int(row[0]), texts) if texts else None
 
     def snapshot_runs(self) -> list[str]:
         """The runs that still have saved pages, the newest first."""

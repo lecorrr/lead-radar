@@ -10,7 +10,15 @@ import openai
 import pytest
 from openai import AsyncOpenAI
 
-from lead_radar.contracts import Dossier, ModelError, PageText, Profile, Signals, describe_error
+from lead_radar.contracts import (
+    Dossier,
+    Lessons,
+    ModelError,
+    PageText,
+    Profile,
+    Signals,
+    describe_error,
+)
 from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel, openai_cost_usd
 from lead_radar.qualify import PROMPT_VERSION, ground_pains, parse_answer
 from tests.conftest import make_candidate
@@ -276,3 +284,40 @@ async def test_only_the_openai_model_varies_and_is_asked_more_than_once() -> Non
         never_called = openai_model(lambda request: httpx.Response(500))
         assert (never_called.deterministic, ollama.deterministic) == (False, True)
     assert BaselineModel().deterministic is True
+
+
+async def test_openai_and_ollama_show_the_lessons_and_name_them_in_the_version(
+    profile: Profile,
+) -> None:
+    lessons = Lessons(7, ("A law firm: you qualified it (score 74).",))
+    sent: list[dict[str, Any]] = []
+
+    def handle_openai(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json=response_json(json.dumps(ANSWER)))
+
+    def handle_ollama(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"message": {"content": json.dumps(ANSWER)}})
+
+    by_openai = await openai_model(handle_openai).assess(dossier(), profile, lessons=lessons)
+    async with httpx.AsyncClient(
+        base_url="http://ollama.test", transport=httpx.MockTransport(handle_ollama)
+    ) as http:
+        by_ollama = await OllamaModel(http, "gemma4:12b", num_ctx=8192).assess(
+            dossier(), profile, lessons=lessons
+        )
+    assert (by_openai.prompt_version, by_ollama.prompt_version) == ("qualify-v2+L7",) * 2
+    assert lessons.items[0] in sent[0]["instructions"]
+    assert lessons.items[0] in sent[1]["messages"][0]["content"]
+
+
+async def test_the_rules_baseline_is_not_taught(profile: Profile) -> None:
+    lessons = Lessons(7, ("A law firm: you qualified it (score 74).",))
+    taught = await BaselineModel().assess(dossier(), profile, lessons=lessons)
+    plain = await BaselineModel().assess(dossier(), profile)
+    assert (taught.text, taught.prompt_version) == (plain.text, plain.prompt_version)
+
+
+def test_the_reviewer_models_have_prices() -> None:
+    assert openai_cost_usd("gpt-6.2-sol", 1_000_000, 100_000) == pytest.approx(3.0)

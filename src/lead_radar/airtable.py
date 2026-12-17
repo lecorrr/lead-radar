@@ -2,7 +2,12 @@
 
 It never deletes or changes a field: a field with the wrong type is reported for a person to fix.
 The workflow upserts on "Lead key", the primary field. "Stage" belongs to people: the workflow
-never writes it, so a lead found again keeps the stage someone gave it.
+never writes it, so a lead found again keeps the stage someone gave it. After a run the workflow
+reads it back: "Meeting" and "Not a fit" tell lead-radar's learning step what a lead turned out
+to be.
+
+Airtable's API cannot add a choice to an existing select field, so a missing choice is reported
+for a person to add (in a cell of the field, typing the choice offers to add it).
 """
 
 from __future__ import annotations
@@ -46,6 +51,7 @@ LEAD_FIELDS: Final[tuple[dict[str, object], ...]] = (
                 {"name": "Contacted"},
                 {"name": "Meeting"},
                 {"name": "Not interested"},
+                {"name": "Not a fit"},
             ]
         },
     },
@@ -62,6 +68,7 @@ class SetupReport:
     created_table: bool
     added_fields: list[str] = field(default_factory=list)
     wrong_types: list[str] = field(default_factory=list)
+    missing_choices: list[str] = field(default_factory=list)
 
 
 def airtable_client(token: str, base_url: str = AIRTABLE_API) -> httpx.AsyncClient:
@@ -89,21 +96,40 @@ async def setup_table(http: httpx.AsyncClient, *, base_id: str, table: str) -> S
         await _call(http, "POST", f"/v0/meta/bases/{base_id}/tables", payload)
         return SetupReport(created_table=True, added_fields=[str(f["name"]) for f in LEAD_FIELDS])
     have = {
-        str(spec.get("name")): str(spec.get("type"))
-        for spec in existing.get("fields", [])
-        if isinstance(spec, dict)
+        str(spec.get("name")): spec for spec in existing.get("fields", []) if isinstance(spec, dict)
     }
     report = SetupReport(created_table=False)
     for spec in LEAD_FIELDS:
         name, kind = str(spec["name"]), str(spec["type"])
-        if name not in have:
+        found = have.get(name)
+        if found is None:
             await _call(
                 http, "POST", f"/v0/meta/bases/{base_id}/tables/{existing['id']}/fields", spec
             )
             report.added_fields.append(name)
-        elif have[name] != kind:
-            report.wrong_types.append(f"{name} is {have[name]}, the workflow needs {kind}")
+        elif str(found.get("type")) != kind:
+            report.wrong_types.append(f"{name} is {found.get('type')}, the workflow needs {kind}")
+        else:
+            report.missing_choices.extend(
+                f"{name}: {choice}" for choice in _missing_choices(spec, found)
+            )
     return report
+
+
+def _choice_names(spec: dict[str, object]) -> list[str]:
+    options = spec.get("options")
+    choices = options.get("choices") if isinstance(options, dict) else None
+    if not isinstance(choices, list):
+        return []
+    return [
+        str(choice["name"]) for choice in choices if isinstance(choice, dict) and "name" in choice
+    ]
+
+
+def _missing_choices(wanted: dict[str, object], found: dict[str, object]) -> list[str]:
+    """The choices of a select field that the table's field lacks."""
+    have = set(_choice_names(found))
+    return [name for name in _choice_names(wanted) if name not in have]
 
 
 async def _call(

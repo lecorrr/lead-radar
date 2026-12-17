@@ -1,5 +1,5 @@
-"""The one place that chooses implementations: settings in, a ready Qualifier and FirmFinder
-out. Also `doctor`, which checks each of those pieces on its own."""
+"""The one place that chooses implementations: settings in, a ready Qualifier, FirmFinder and
+Learner out. Also `doctor`, which checks each of those pieces on its own."""
 
 from __future__ import annotations
 
@@ -13,8 +13,9 @@ import httpx
 import openai
 from openai import AsyncOpenAI
 
-from lead_radar.config import ConfigError, ModelKind, Settings, load_profiles
-from lead_radar.contracts import ModelError, describe_error
+from lead_radar.config import ConfigError, ModelKind, ReviewerKind, Settings, load_profiles
+from lead_radar.contracts import Lessons, ModelError, describe_error
+from lead_radar.learning import Learner
 from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel
 from lead_radar.osm_extract import FirmFinder, MapError, MapFile
 from lead_radar.service import Model, Qualifier, Store, Website
@@ -55,6 +56,56 @@ async def open_model(settings: Settings, kind: ModelKind, stack: AsyncExitStack)
         reasoning_effort=settings.openai_reasoning_effort,
         max_output_tokens=settings.openai_max_output_tokens,
     )
+
+
+# The reviewer reasons at length; its calls get longer than the run's model timeout.
+REVIEWER_TIMEOUT_S = 300.0
+
+
+def reviewer_kind(settings: Settings) -> ReviewerKind:
+    """The reviewer setting with "auto" settled: OpenAI when its key is set, else off."""
+    if settings.reviewer == "auto":
+        return "openai" if settings.openai_api_key is not None else "off"
+    return settings.reviewer
+
+
+async def open_reviewer(settings: Settings, stack: AsyncExitStack) -> Model | None:
+    """The stronger model that judges firms again when lead-radar learns; None when off."""
+    kind = reviewer_kind(settings)
+    if kind == "off":
+        return None
+    if kind == "baseline":
+        return BaselineModel()
+    if settings.openai_api_key is None:
+        raise ConfigError("the reviewer needs OPENAI_API_KEY; or set LEAD_RADAR_REVIEWER=off")
+    client = AsyncOpenAI(
+        api_key=settings.openai_api_key.get_secret_value(),
+        timeout=REVIEWER_TIMEOUT_S,
+        max_retries=2,
+    )
+    stack.push_async_callback(client.close)
+    return OpenAIModel(
+        client,
+        settings.reviewer_openai_model,
+        reasoning_effort=settings.reviewer_reasoning_effort,
+        max_output_tokens=settings.reviewer_max_output_tokens,
+    )
+
+
+@asynccontextmanager
+async def open_learner(
+    settings: Settings, *, clock: Callable[[], datetime] = utc_now
+) -> AsyncIterator[Learner]:
+    """A Learner with the run's model, the reviewer and its own connection to the database."""
+    async with AsyncExitStack() as stack:
+        profiles = load_profiles(settings.profiles_dir)
+        store = SqliteStore.open(settings.db_path)
+        stack.callback(store.close)
+        model = await open_model(settings, settings.model, stack)
+        reviewer = await open_reviewer(settings, stack)
+        yield Learner(
+            settings, profiles=profiles, store=store, model=model, reviewer=reviewer, clock=clock
+        )
 
 
 def open_website(settings: Settings, stack: AsyncExitStack) -> SiteReader:
@@ -139,23 +190,52 @@ async def doctor(settings: Settings) -> list[tuple[bool, str]]:
     checks.append(
         (len(token) >= 32, f"API token: {'set' if len(token) >= 32 else 'missing or short'}")
     )
+    names: list[str] = []
     try:
-        profiles = load_profiles(settings.profiles_dir)
-        checks.append((True, f"profiles: {', '.join(sorted(profiles))}"))
+        names = sorted(load_profiles(settings.profiles_dir))
+        checks.append((True, f"profiles: {', '.join(names)}"))
     except ConfigError as error:
         checks.append((False, f"profiles: {error}"))
     try:
         store = SqliteStore.open(settings.db_path)
         counts = store.counts()
+        lessons = {name: store.active_lessons(name) for name in names}
         store.close()
         checks.append((True, f"database {settings.db_path}: {counts}"))
+        checks.append((True, _describe_lessons(lessons)))
     except (sqlite3.Error, StoreError, OSError) as error:
         checks.append((False, f"database {settings.db_path}: {error}"))
     checks.append(await _check_model(settings))
+    checks.append(await _check_reviewer(settings))
     checks.append(_check_map(settings))
     source = settings.web_fixtures or "the internet"
     checks.append((True, f"websites: read from {source}"))
     return checks
+
+
+def _describe_lessons(lessons: dict[str, Lessons | None]) -> str:
+    in_use = [
+        f"{name} set {found.set_id} ({len(found.items)})"
+        for name, found in sorted(lessons.items())
+        if found is not None
+    ]
+    return f"lessons: {', '.join(in_use)}" if in_use else "lessons: none in use yet"
+
+
+async def _check_reviewer(settings: Settings) -> tuple[bool, str]:
+    kind = reviewer_kind(settings)
+    if kind != "openai":
+        return True, f"reviewer: {kind}"
+    if settings.openai_api_key is None:
+        return False, "reviewer: needs OPENAI_API_KEY; or set LEAD_RADAR_REVIEWER=off"
+    async with AsyncOpenAI(
+        api_key=settings.openai_api_key.get_secret_value(), timeout=10.0, max_retries=1
+    ) as client:
+        try:
+            await client.models.retrieve(settings.reviewer_openai_model)
+        except openai.OpenAIError as error:
+            return False, f"reviewer: {describe_error(error)}"
+    return True, f"reviewer: OpenAI knows {settings.reviewer_openai_model}"
 
 
 def _check_map(settings: Settings) -> tuple[bool, str]:

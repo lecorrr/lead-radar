@@ -5,8 +5,8 @@ Website addresses come from open map data that anyone can edit, so only public a
 contacted: each host is resolved and checked before every request, redirects included. Pages are
 cut at a size limit, and every request has a timeout. A site is asked for its version in the
 profile's languages, as a browser would; without that, some sites change language between
-visits. Also the saved-websites stand-in that tests, evals and offline demos use instead of the
-internet.
+visits. Also two stand-ins for the internet: the saved websites that tests, evals and offline
+demos read, and SavedSites, which serves the pages a run kept for a firm.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import asyncio
 import ipaddress
 import logging
 import socket
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -23,7 +23,7 @@ from urllib.robotparser import RobotFileParser
 
 import httpx
 
-from lead_radar.contracts import Page, Site, SiteError, describe_error
+from lead_radar.contracts import Page, Site, SiteError, Snapshot, describe_error
 from lead_radar.signals import decode_html, parse_page, pick_extra_pages, site_key
 
 log = logging.getLogger(__name__)
@@ -265,3 +265,18 @@ def fixture_resolver(root: Path) -> Resolver:
         return [FIXTURE_ADDRESS]
 
     return resolve
+
+
+class SavedSites:
+    """The websites as a run read them, served again in place of the internet: a firm is judged
+    again on exactly the pages its decision was made from."""
+
+    def __init__(self, snapshots: Iterable[Snapshot]) -> None:
+        self._sites = {snapshot.key: snapshot.site for snapshot in snapshots}
+
+    async def read(self, url: str, *, languages: Sequence[str] = ()) -> Site:
+        del languages  # the pages are in the language they were read in
+        site = self._sites.get(site_key(url))
+        if site is None:
+            raise SiteError("unreachable", "no saved pages for this site")
+        return site

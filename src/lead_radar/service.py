@@ -13,16 +13,18 @@ import asyncio
 import contextlib
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
 
 from lead_radar.contracts import (
+    MAX_BATCH,
     Assessment,
     Candidate,
     Dossier,
     LeadResult,
+    Lessons,
     ModelError,
     ModelReply,
     PageText,
@@ -72,7 +74,11 @@ class Model(Protocol):
         ...
 
     async def assess(
-        self, dossier: Dossier, profile: Profile, problem: str | None = None
+        self,
+        dossier: Dossier,
+        profile: Profile,
+        problem: str | None = None,
+        lessons: Lessons | None = None,
     ) -> ModelReply: ...
 
 
@@ -88,6 +94,8 @@ class Store(Protocol):
     def record_call(self, call: ModelCall) -> None: ...
 
     def save_snapshot(self, snapshot: Snapshot) -> None: ...
+
+    def active_lessons(self, profile: str) -> Lessons | None: ...
 
 
 class UnknownProfileError(LookupError):
@@ -115,6 +123,7 @@ class _Firm:
     candidate: Candidate
     key: str
     now: datetime
+    lessons: Lessons | None = None  # what the model is shown from earlier mistakes
 
     def result(self, status: Status, reason: str, **fields: object) -> LeadResult:
         candidate = self.candidate
@@ -175,7 +184,11 @@ class Qualifier:
     async def qualify(self, request: QualifyRequest) -> QualifyResponse:
         profile = self.profile(request.profile)
         started = time.perf_counter()
-        firms = [self._firm(request.run_id, profile, candidate) for candidate in request.candidates]
+        lessons = self._store.active_lessons(profile.name)  # read once a batch
+        firms = [
+            self._firm(request.run_id, profile, candidate, lessons)
+            for candidate in request.candidates
+        ]
         first_of_key: dict[str, _Firm] = {}
         async with asyncio.TaskGroup() as group:
             tasks: list[asyncio.Task[LeadResult]] = []
@@ -197,12 +210,14 @@ class Qualifier:
             run_id=request.run_id, profile=profile.name, counts=counts, results=results
         )
 
-    def _firm(self, run_id: str, profile: Profile, candidate: Candidate) -> _Firm:
+    def _firm(
+        self, run_id: str, profile: Profile, candidate: Candidate, lessons: Lessons | None
+    ) -> _Firm:
         key = f"{candidate.source}:{candidate.source_id}"
         if candidate.website:
             with contextlib.suppress(WebsiteError):  # _check_one says why; the key stays
                 key = site_key(parse_website(candidate.website))
-        return _Firm(run_id, profile, candidate, key, self._clock())
+        return _Firm(run_id, profile, candidate, key, self._clock(), lessons)
 
     async def _limited(self, firm: _Firm) -> LeadResult:
         async with self._semaphore:
@@ -339,7 +354,7 @@ class Qualifier:
         problem: str | None = None
         for attempt in (1, 2):
             try:
-                reply = await self._model.assess(dossier, firm.profile, problem)
+                reply = await self._model.assess(dossier, firm.profile, problem, firm.lessons)
             except ModelError as error:
                 self._record(firm, call, attempt, "error", None, str(error))
                 raise _UnansweredError(f"the model did not answer: {error}") from error
@@ -397,6 +412,7 @@ class Qualifier:
             score=verdict.score,
             priority=verdict.priority,
             firm_type=assessment.firm_type,
+            fits_profile=assessment.fits_profile,
             size=assessment.size,
             pains=shown.pains,
             pitch=shown.pitch.id if shown.pitch is not None else None,
@@ -413,6 +429,7 @@ class Qualifier:
             model_fit=assessment.fit_score,
             model_fits=[each.fit_score for each, _ in answers],
             model_scores=[each.score for each in judged],
+            unbacked=sum(each.unbacked for each in judged),
             reasons_held=verdict.held,
             grade_kept=verdict.grade_kept,
             grade_lines=profile.scoring.lines if verdict.status == "qualified" else None,
@@ -497,3 +514,19 @@ def _count(results: Sequence[LeadResult]) -> RunCounts:
         rejected=statuses.count("rejected"),
         skipped=statuses.count("skipped"),
     )
+
+
+async def qualify_in_batches(
+    qualify: Callable[[QualifyRequest], Awaitable[QualifyResponse]],
+    profile: str,
+    candidates: Sequence[Candidate],
+    run_id: str,
+) -> list[LeadResult]:
+    """One result per candidate, in order, asked for in batches of the API's size."""
+    results: list[LeadResult] = []
+    for start in range(0, len(candidates), MAX_BATCH):
+        request = QualifyRequest(
+            profile=profile, run_id=run_id, candidates=list(candidates[start : start + MAX_BATCH])
+        )
+        results += (await qualify(request)).results
+    return results

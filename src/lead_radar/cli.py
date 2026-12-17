@@ -8,24 +8,25 @@ import json
 import logging
 import sys
 from collections.abc import Callable, Sequence
-from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from lead_radar import __version__
 from lead_radar.airtable import AirtableError, airtable_client, setup_table
+from lead_radar.cli_common import MODELS, command_settings, positive
+from lead_radar.cli_learning import add_commands as add_learning_commands
 from lead_radar.config import (
     ENV_FILE,
     PROJECT_ROOT,
     ConfigError,
     Settings,
     load_profiles,
-    load_settings,
     make_env,
     read_environment,
 )
 from lead_radar.contracts import (
+    MAX_BATCH,
     Candidate,
     FirmsResponse,
     Profile,
@@ -34,13 +35,7 @@ from lead_radar.contracts import (
     RunReview,
 )
 from lead_radar.evaluation import CASES_FILE, format_report, load_cases, run_eval, save_report
-from lead_radar.labelling import (
-    LabelsError,
-    eval_labels,
-    export_sheet,
-    import_sheet,
-    report_labels,
-)
+from lead_radar.labelling import LabelsError
 from lead_radar.labels import SheetError
 from lead_radar.n8n import write_setup_files
 from lead_radar.osm import AreaError
@@ -52,7 +47,6 @@ from lead_radar.signals import site_key
 from lead_radar.store import SqliteStore
 from lead_radar.wiring import doctor, open_firm_finder, open_qualifier
 
-MODELS = ("openai", "ollama", "baseline")
 if TYPE_CHECKING:  # what add_subparsers returns; typeshed alone makes it generic
     _Commands = argparse._SubParsersAction[argparse.ArgumentParser]
 
@@ -87,7 +81,7 @@ def _parser() -> argparse.ArgumentParser:
         "firms", help="the firms of a profile in an area, from the map file, no n8n"
     )
     firms.add_argument(
-        "--area", type=_positive, required=True,
+        "--area", type=positive, required=True,
         help="the OpenStreetMap relation id of the area: 421866 is Kyiv, 2032280 is Lviv",
     )  # fmt: skip
     firms.add_argument("--label", help="the city of firms that have none on the map")
@@ -107,13 +101,13 @@ def _parser() -> argparse.ArgumentParser:
     evaluate = commands.add_parser("eval", help="run the eval cases on the saved websites")
     evaluate.add_argument("--model", choices=MODELS, help="instead of LEAD_RADAR_MODEL")
     evaluate.add_argument("--set", choices=("dev", "test", "all"), default="dev")
-    evaluate.add_argument("--trials", type=_positive, default=1)
+    evaluate.add_argument("--trials", type=positive, default=1)
     evaluate.add_argument("--cases", type=Path, default=CASES_FILE)
     evaluate.set_defaults(handler=_eval)
 
     _add_dnc(commands)
     _add_run_commands(commands)
-    _add_label_commands(commands)
+    add_learning_commands(commands)
     commands.add_parser("doctor", help="check settings, model, database").set_defaults(
         handler=_doctor
     )
@@ -176,47 +170,11 @@ def _add_run_commands(commands: _Commands) -> None:
     recheck.set_defaults(handler=_recheck)
 
 
-def _add_label_commands(commands: _Commands) -> None:
-    labels = commands.add_parser(
-        "labels", help="label real firms and score the decisions against your labels"
-    )
-    actions = labels.add_subparsers(required=True, metavar="action")
-    export = actions.add_parser(
-        "export", help="a CSV sheet of a run's firms to label; it does not show the decisions"
-    )
-    export.add_argument("--run", dest="run_id", help="a run id; the latest by default")
-    export.add_argument("--output", type=Path, help="a file; standard output by default")
-    export.set_defaults(handler=_labels_export)
-    import_ = actions.add_parser("import", help="read a labelled sheet back")
-    import_.add_argument("file", nargs="?", type=Path, help="the sheet; standard input by default")
-    import_.set_defaults(handler=_labels_import)
-    report = actions.add_parser(
-        "report", help="the decisions already made, against your labels; no model calls"
-    )
-    report.add_argument(
-        "--run", dest="run_id", help="this run's decisions, not those of each label's own run"
-    )
-    report.set_defaults(handler=_labels_report)
-    evaluate = actions.add_parser(
-        "eval", help="ask the model again about the labelled firms, on their saved pages"
-    )
-    evaluate.add_argument("--model", choices=MODELS, help="instead of LEAD_RADAR_MODEL")
-    evaluate.add_argument("--trials", type=_positive, default=1)
-    evaluate.set_defaults(handler=_labels_eval)
-
-
 def _port(value: str) -> int:
     port = int(value)
     if not 1 <= port <= 65535:
         raise argparse.ArgumentTypeError("a port is 1 to 65535")
     return port
-
-
-def _positive(value: str) -> int:
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    return number
 
 
 def _assignment(value: str) -> tuple[str, str]:
@@ -226,32 +184,19 @@ def _assignment(value: str) -> tuple[str, str]:
     return name.strip(), text.strip()
 
 
-def _settings() -> Settings:
-    settings = load_settings()
-    logging.basicConfig(
-        level=settings.log_level,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    if settings.log_level != "DEBUG":
-        # httpx logs every request at INFO, which buries a command's own output.
-        for name in ("httpx", "httpcore"):
-            logging.getLogger(name).setLevel(logging.WARNING)
-    return settings
-
-
 def _serve(args: argparse.Namespace) -> int:
     import uvicorn
 
     from lead_radar.api import create_app
 
-    settings = _settings()
+    settings = command_settings()
     logging.getLogger(__name__).info("lead-radar %s starting", __version__)
     uvicorn.run(create_app(settings), host=args.host, port=args.port, log_level="warning")
     return 0
 
 
 def _firms(args: argparse.Namespace) -> int:
-    settings = _settings()
+    settings = command_settings()
     profiles = load_profiles(settings.profiles_dir)
     if args.profile not in profiles:
         raise ConfigError(f"no profile named {args.profile!r}; there are {', '.join(profiles)}")
@@ -284,7 +229,7 @@ def _format_firms(response: FirmsResponse) -> str:
 
 
 def _qualify(args: argparse.Namespace) -> int:
-    settings = _settings()
+    settings = command_settings()
     try:
         raw = json.loads(args.input.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
@@ -310,16 +255,18 @@ async def _qualify_all(
 ) -> list[QualifyResponse]:
     responses: list[QualifyResponse] = []
     async with open_qualifier(settings, model_kind=args.model) as qualifier:
-        for start in range(0, len(candidates), 25):
+        for start in range(0, len(candidates), MAX_BATCH):
             request = QualifyRequest(
-                profile=args.profile, run_id=run_id, candidates=candidates[start : start + 25]
+                profile=args.profile,
+                run_id=run_id,
+                candidates=candidates[start : start + MAX_BATCH],
             )
             responses.append(await qualifier.qualify(request))
     return responses
 
 
 def _eval(args: argparse.Namespace) -> int:
-    settings = _settings()
+    settings = command_settings()
     cases = [case for case in load_cases(args.cases) if args.set in {"all", case.set}]
     report = asyncio.run(
         run_eval(settings, cases, model_kind=args.model or settings.model, trials=args.trials)
@@ -334,7 +281,7 @@ def _site_key_of(site: str) -> str:
 
 
 def _dnc_add(args: argparse.Namespace) -> int:
-    settings = _settings()
+    settings = command_settings()
     key = _site_key_of(args.site)
     store = SqliteStore.open(settings.db_path)
     try:
@@ -347,7 +294,7 @@ def _dnc_add(args: argparse.Namespace) -> int:
 
 
 def _dnc_remove(args: argparse.Namespace) -> int:
-    settings = _settings()
+    settings = command_settings()
     key = _site_key_of(args.site)
     store = SqliteStore.open(settings.db_path)
     try:
@@ -360,7 +307,7 @@ def _dnc_remove(args: argparse.Namespace) -> int:
 
 def _dnc_list(args: argparse.Namespace) -> int:
     del args
-    settings = _settings()
+    settings = command_settings()
     store = SqliteStore.open(settings.db_path)
     try:
         entries = store.suppressed()
@@ -373,7 +320,7 @@ def _dnc_list(args: argparse.Namespace) -> int:
 
 
 def _review(args: argparse.Namespace) -> int:
-    settings = _settings()
+    settings = command_settings()
     store = SqliteStore.open(settings.db_path)
     try:
         review = store.run_review(args.run_id)
@@ -397,7 +344,7 @@ def _compare(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    settings = _settings()
+    settings = command_settings()
     store = SqliteStore.open(settings.db_path)
     try:
         run_ids = list(args.runs) or store.latest_runs(2)[::-1]
@@ -417,7 +364,7 @@ def _compare(args: argparse.Namespace) -> int:
 
 
 def _recheck(args: argparse.Namespace) -> int:
-    settings = _settings()
+    settings = command_settings()
     store = SqliteStore.open(settings.db_path)
     try:
         due = store.make_due(now=datetime.now(tz=UTC), profile=args.profile)
@@ -428,57 +375,9 @@ def _recheck(args: argparse.Namespace) -> int:
     return 0
 
 
-def _fail(problem: str) -> int:
-    print(f"lead-radar: {problem}", file=sys.stderr)
-    return 1
-
-
-def _labels_export(args: argparse.Namespace) -> int:
-    settings = _settings()
-    with closing(SqliteStore.open(settings.db_path)) as store:
-        sheet = export_sheet(store, args.run_id, load_profiles(settings.profiles_dir))
-    if args.output is None:
-        sys.stdout.buffer.write(sheet.data)
-        sys.stdout.flush()
-    else:
-        try:
-            args.output.write_bytes(sheet.data)
-        except OSError as error:
-            return _fail(f"{args.output}: {error.strerror}")
-    print(sheet.guide, file=sys.stderr)  # standard output may be the sheet
-    return 0
-
-
-def _labels_import(args: argparse.Namespace) -> int:
-    settings = _settings()
-    try:
-        data = args.file.read_bytes() if args.file else sys.stdin.buffer.read()
-    except OSError as error:
-        raise SheetError(f"{args.file}: {error.strerror}") from error
-    with closing(SqliteStore.open(settings.db_path)) as store:
-        print(import_sheet(store, data, now=datetime.now(tz=UTC)))
-    return 0
-
-
-def _labels_report(args: argparse.Namespace) -> int:
-    settings = _settings()
-    with closing(SqliteStore.open(settings.db_path)) as store:
-        print(report_labels(store, args.run_id))
-    return 0
-
-
-def _labels_eval(args: argparse.Namespace) -> int:
-    settings = _settings()
-    model_kind = args.model or settings.model
-    with closing(SqliteStore.open(settings.db_path)) as store:
-        text = asyncio.run(eval_labels(settings, store, model_kind=model_kind, trials=args.trials))
-    print(text)
-    return 0
-
-
 def _doctor(args: argparse.Namespace) -> int:
     del args
-    settings = _settings()
+    settings = command_settings()
     print(f"lead-radar {__version__}, model setting: {settings.model}")
     checks = asyncio.run(doctor(settings))
     for ok, line in checks:
@@ -511,6 +410,8 @@ def _airtable_setup(args: argparse.Namespace) -> int:
         )
         for problem in report.wrong_types:
             print(f"fix by hand: {problem}")
+        for choice in report.missing_choices:
+            print(f"add by hand (the API cannot add a choice): {choice}")
 
     asyncio.run(run())
     return 0

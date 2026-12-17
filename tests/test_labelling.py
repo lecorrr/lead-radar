@@ -13,7 +13,8 @@ import pytest
 
 from lead_radar import cli
 from lead_radar.contracts import SiteError
-from lead_radar.evaluation import SavedSites, load_cases
+from lead_radar.evaluation import load_cases
+from lead_radar.website import SavedSites
 from tests.conftest import SITES_DIR
 
 pytestmark = pytest.mark.usefixtures("isolated")

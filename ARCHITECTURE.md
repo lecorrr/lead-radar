@@ -12,7 +12,13 @@ n8n "Lead radar" (weekly schedule, or by hand)
      that no longer qualify with their priority, pitch and opener cleared ─► upsert to
      Airtable, 10 per call, merged on "Lead key"
   ─► Digest (Code) ─► "Lead radar · notify" sub-workflow ─► Telegram
+  ─► Outcomes from Airtable: the leads whose Stage is Meeting or Not a fit, page by page
+  ─► Learn request (Code) ─► POST /api/v1/learn ─► lead-radar service
+                     stores the stages, has the reviewer judge some of the run's firms again
+                     on their saved pages, draws lessons from the mistakes and tests them
+  ─► Learning note (Code) ─► "Lead radar · notify" ─► Telegram
 errors in any of them ─► "Lead radar · errors" ─► "Lead radar · notify" ─► Telegram
+  (reading the stages and learning continue on error: the note says what failed)
 ```
 
 n8n owns the schedule, the order of the steps and the systems a person sees: Airtable and
@@ -22,7 +28,7 @@ model, but it never contacts a firm and never writes to the CRM.
 
 ## Modules
 
-The service is one flat package, `src/lead_radar/`, about 3,300 statements.
+The service is one flat package, `src/lead_radar/`, about 4,000 statements.
 
 | File | Owns | May import |
 |---|---|---|
@@ -33,9 +39,12 @@ The service is one flat package, `src/lead_radar/`, about 3,300 statements.
 | `osm_extract.py` | The map file: download with the .md5 check, weekly refresh, the old copy kept when a refresh fails; five filtered pyosmium passes; one search at a time, with saved scans | contracts, osm, httpx, osmium |
 | `website.py` | Reading a site: robots.txt, public-address check before every request, redirects, size and time limits; the saved-sites stand-in | contracts, signals, httpx |
 | `llm.py` | OpenAI (Responses API, strict schema, not stored), Ollama (local, schema-held), and the rules baseline | contracts, qualify, openai, httpx |
-| `store.py` | SQLite: each firm's latest check and when to look again, every run's decisions, the do-not-contact list, a trace of every model call, the pages each firm was judged on (the last 5 runs, and labelled firms), a person's labels | contracts, migrations |
+| `store.py` | SQLite: each firm's latest check and when to look again, every run's decisions, the do-not-contact list, a trace of every model call, the pages each firm was judged on (the last 5 runs, and labelled and reviewed firms), a person's labels, the lesson set in use | contracts, migrations |
+| `learning_store.py` | The learning step's records on the same database: the reviewer's decisions, the stages read from Airtable, the lesson sets with their tests | contracts |
 | `migrations.py` | The schema as numbered migrations, never edited once shipped | |
-| `service.py` | One batch: skip, read and keep the pages, assess, check, decide, store, per firm, concurrently, each within a deadline | contracts, signals, qualify, store (types) |
+| `service.py` | One batch: skip, read and keep the pages, assess with the lessons in use, check, decide, store, per firm, concurrently, each within a deadline | contracts, signals, qualify, store (types) |
+| `lessons.py` | **Logic.** References from labels, stages and reviews; which firms to review; mistakes; lessons written from fixed facts; the half of the firms lessons may come from; the test that decides whether a lesson set is used; the learning note | contracts |
+| `learning.py` | The learning step: stores the stages, runs the reviewer and the tests through the real `Qualifier` on saved pages, stores the outcome | lessons, learning_store, service, store, website |
 | `config.py` | Settings from the environment (unknown `LEAD_RADAR_*` names are errors), profiles from YAML, `.env` setup | contracts |
 | `wiring.py` | The only place that picks implementations; `doctor` | everything above |
 | `api.py` | FastAPI: bearer token, body size limit, request ids, the four routes | service, osm_extract, wiring |
@@ -43,15 +52,16 @@ The service is one flat package, `src/lead_radar/`, about 3,300 statements.
 | `labels.py` | **Logic.** The label sheet: a run's firms as CSV without their decisions, a filled-in sheet read back (any separator, every problem named, all or nothing), what an import changes | contracts |
 | `agreement.py` | **Logic.** Decisions against labels: agreement, precision, recall with Wilson intervals, leads per grade, the differences; several trials side by side | contracts, review |
 | `labelling.py` | The labels commands' work: export, import, report and the labelled-firm eval, between the store and the sheet | labels, agreement, evaluation, store |
-| `cli.py` | The `lead-radar` command; parses and calls | everything |
+| `cli.py`, `cli_learning.py`, `cli_common.py` | The `lead-radar` command; parses and calls. `cli_learning.py` has the labels, learn and lessons commands | everything |
 | `evaluation.py` | The evals: cases on saved sites, and labelled firms on their saved pages, both through the real service | service, wiring, agreement |
 | `airtable.py`, `n8n.py` | Setup: the Airtable table, and n8n's credentials and filled workflows | config |
 | `profiles/*.yaml` | A domain: who the agency is, the ideal customer, map tags, pitches, scoring | |
 
 `tests/test_boundaries.py` enforces the two rules that keep it modular: `contracts`,
-`signals`, `qualify`, `review`, `osm`, `labels`, `agreement` and `migrations` load no I/O
-library (no httpx, openai, sqlite3, FastAPI, pyosmium), and the adapters (`website`, `llm`,
-`store`, `osm_extract`) import no other adapter, no service and no wiring.
+`signals`, `qualify`, `review`, `osm`, `labels`, `agreement`, `lessons` and `migrations` load
+no I/O library (no httpx, openai, sqlite3, FastAPI, pyosmium), and the adapters (`website`,
+`llm`, `store`, `learning_store`, `osm_extract`) import no other adapter, no service and no
+wiring.
 
 ## Finding the firms
 
@@ -178,14 +188,55 @@ firms takes a person's labels.
    from an empty database, so nothing counts as checked recently and no grade is kept.
 
 Snapshots are kept for the last 5 runs: the first snapshot of a new run deletes the older
-runs' ones, except those a label points at. `dnc add` deletes a firm's snapshots and label
+runs' ones, except those a label or a review points at. `dnc add` deletes a firm's snapshots and label
 with the rest.
+
+## Learning from mistakes
+
+The same parts check decisions without a person. After each run n8n posts the run's id and
+the stages it read from Airtable to `/api/v1/learn` (`learning.Learner`); one learning step
+runs at a time, so a retried request waits and then finds the work done.
+
+1. **Stages** (`learning_store.replace_outcomes`): the profile's stored stages become what
+   Airtable holds now. *Meeting* means a lead and *Not a fit* means not one
+   (`lessons.LEAD_STAGES`, `NOT_LEAD_STAGES`); the other stages are not sent. When Airtable
+   could not be read, n8n sends no list and the stored stages stay.
+2. **The reviewer** (`LEAD_RADAR_REVIEWER`, `gpt-6.2-sol` reasoning `high`): up to
+   `LEAD_RADAR_REVIEW_LIMIT` (10) of the run's firms that the model judged, picked by
+   `lessons.unsure_first`: answers on both sides of the qualify line, then scores within 10
+   of it, then a reason dropped, then firms drawn at random with the run id as the seed, so a
+   retry draws the same. A firm already reviewed or labelled is left out. Each goes through the
+   real `Qualifier` on its saved pages (`SavedSites`), with an empty in-memory database, one
+   answer and no lessons, and the decision is stored as a review.
+3. **References** (`lessons.references`): a person's label, else the stage, else the latest
+   review. A label or review is tied to the run whose pages it judged, so it is compared with
+   that run's decision; a stage is compared with the firm's latest decision.
+4. **The note's counts** (`lessons.tally`): the run's decisions against their references, and
+   the code's own checks: firms with a reason dropped, answers that did not parse.
+5. **Lessons** (`lessons.draw_lessons`, `lesson_from`): the code checks' fixed lessons when
+   their share passes 15% (dropped reasons) or 5% (unparsed answers), then one line per
+   mistake, the newest first, at most 8 in all. A line is built only from fixed facts: the
+   kind of firm from the profile, the model's verb, score, size and fit, and what the reference
+   found; never a name, a quote or a reason, so neither a website nor a model writes into the
+   prompt. Lessons come only from firms with an even CRC-32 of their key
+   (`lessons.is_lesson_firm`).
+6. **The test** (`Learner._consider`): the other half's firms with a reference and saved pages,
+   the newest 30, are judged again through the real `Qualifier` on those pages, once with the
+   set in use and once with the new set (`LEAD_RADAR_MODEL_CALLS` answers each). A mistake is a
+   decision against the reference, plus one for a firm with a reason dropped. The new set
+   becomes the one in use when it makes no more mistakes than the set in use; with fewer than 5
+   firms it waits as *pending*. A set the same as the one in use, as a set a person turned off,
+   or as the latest set tried on as many firms is not tried again.
+7. **Use**: `qualify.build_messages` puts the set's lines after the rules of the system prompt
+   and `qualify.prompt_version` names it (`qualify-v2+L3`), so every decision and model call
+   says which lessons it was made with. Without a set the prompt is exactly `qualify-v2`. The
+   rules baseline takes no lessons.
 
 ## State
 
 | What | Where |
 |---|---|
-| Each firm's latest check and recheck date, every run's decisions, do-not-contact list, model call traces, the pages each firm was judged on, labels | SQLite, `LEAD_RADAR_DB_PATH` (a Docker volume) |
+| Each firm's latest check and recheck date, every run's decisions, do-not-contact list, model call traces, the pages each firm was judged on, labels, reviews, stages, lesson sets | SQLite, `LEAD_RADAR_DB_PATH` (a Docker volume) |
 | The map file and the saved scans | `LEAD_RADAR_MAP_DIR` (in Docker `/data/map`, on the same volume) |
 | Qualified leads, and the stage a person gives them | Airtable |
 | Workflows, credentials (encrypted with `N8N_ENCRYPTION_KEY`), executions | n8n's volume |
@@ -194,7 +245,8 @@ with the rest.
 The SQLite schema changes only by appending to `migrations.MIGRATIONS`; `PRAGMA user_version`
 records how many ran, and a database newer than the code is refused. Migration 2 (0.3.0)
 added the run history, filled from the latest checks, and the call number of a model call.
-Migration 3 (0.5.0) added the saved pages and the labels.
+Migration 3 (0.5.0) added the saved pages and the labels. Migration 4 (0.6.0) added the
+reviews, the stages and the lesson sets.
 `lead-radar recheck` makes stored firms due again without touching either.
 
 ## Threat model
@@ -208,8 +260,11 @@ What can go wrong, and what was decided:
 | n8n's HTTP nodes are used to reach internal services | n8n runs with `N8N_SSRF_PROTECTION_ENABLED=true` and only the service's hostname allowed |
 | A website tells the model to rate it highly (prompt injection) | The page is marked as data; the model has no tools and cannot send anything; reasons need exact quotes; the score and status are decided by code; an injection case is in the eval |
 | The model invents facts or contact details | Quotes are checked against the page text; contacts come from code, never from the model; the opener is checked for links, emails, phones and prices |
+| A website or a model's answer writes into the prompt through a lesson (lesson poisoning) | Lessons are built by code from fixed facts: the profile's label for the kind of firm, numbers and closed sets of words. No name, quote, reason or key reaches the prompt. A set is used only after a test on firms it was not drawn from |
+| Learning makes the model worse | A new set must make no more mistakes than the set in use on other firms; `lead-radar lessons` shows every set and its test; `lessons off` stops the set in use; without a set the prompt is unchanged |
+| The reviewer runs up costs | At most `LEAD_RADAR_REVIEW_LIMIT` (10) firms a run, each reviewed once, at most 16,000 output tokens a call; the note gives each run's cost |
 | A huge page or a slow site stalls a run | 1.5 MB per page, 10 s per request, 90 s per firm, 4 firms at a time, 512 KB request bodies |
-| Personal data is collected without need | Company-level data only: role mailboxes, business phones, no names. Each lead keeps its source link and check date. Saved pages are public business pages, kept for 5 runs. `dnc add` blocks a site and deletes what was stored, saved pages and labels included. Nothing is sent to a firm automatically |
+| Personal data is collected without need | Company-level data only: role mailboxes, business phones, no names. Each lead keeps its source link and check date. Saved pages are public business pages, kept for 5 runs. `dnc add` blocks a site and deletes what was stored, saved pages, labels, reviews, stages and lessons included. Nothing is sent to a firm automatically |
 | A label sheet carries a formula that runs when it is opened (CSV injection) | Names and addresses come from the map and websites, which anyone can edit: a cell that starts with `=`, `+`, `-` or `@` is written with a leading `'`, so a spreadsheet shows it as text |
 | Secrets leak | `.env` is git-ignored; n8n credentials are imported from a temporary file that the setup deletes; tokens are never logged |
 | A source is overloaded by us, or used against its terms | The map comes from Geofabrik's free downloads, about once a week; no query server is asked (see docs/DECISIONS.md on Overpass). Websites: robots.txt honoured, an identifying User-Agent, at most 4 requests per site |
@@ -235,7 +290,11 @@ The reasoning behind the main choices, with the alternatives, is in
   from one Code node.
 - **Another model**: `LEAD_RADAR_OPENAI_MODEL` or `LEAD_RADAR_OLLAMA_MODEL`; another provider
   is a class in `llm.py` with an `assess` method, chosen in `wiring.py`. Run `lead-radar eval`
-  and `lead-radar labels eval` before and after.
+  and `lead-radar labels eval` before and after. The reviewer is chosen the same way, with
+  `LEAD_RADAR_REVIEWER_OPENAI_MODEL`.
+- **Another outcome** (a stage such as *Won*): add it to `lessons.LEAD_STAGES` or
+  `NOT_LEAD_STAGES`, to the Stage choices in `airtable.LEAD_FIELDS`, and to the formula of the
+  *Outcomes from Airtable* node; `tests/test_n8n_files.py` checks that the three agree.
 - **A new signal** (an online booking widget, a job board link): a field in
   `contracts.Signals`, its detection in `signals.read_signals`, and if it should move the score,
   a weight in the profile's `scoring`.

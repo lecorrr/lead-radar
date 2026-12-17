@@ -20,14 +20,17 @@ from lead_radar.config import ConfigError, Settings
 from lead_radar.contracts import (
     FirmsRequest,
     FirmsResponse,
+    LearnReport,
+    LearnRequest,
     OsmTag,
     QualifyRequest,
     QualifyResponse,
 )
+from lead_radar.learning import Learner
 from lead_radar.osm import AreaError
 from lead_radar.osm_extract import FirmFinder, MapError
 from lead_radar.service import Qualifier, UnknownProfileError
-from lead_radar.wiring import open_firm_finder, open_qualifier
+from lead_radar.wiring import open_firm_finder, open_learner, open_qualifier
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +39,7 @@ MIN_TOKEN_LENGTH = 32
 
 QualifierFactory = Callable[[Settings], AbstractAsyncContextManager[Qualifier]]
 FinderFactory = Callable[[Settings], AbstractAsyncContextManager[FirmFinder]]
+LearnerFactory = Callable[[Settings], AbstractAsyncContextManager[Learner]]
 
 
 class ProfileSummary(BaseModel):
@@ -79,6 +83,11 @@ def _finder(request: Request) -> FirmFinder:
     return finder
 
 
+def _learner(request: Request) -> Learner:
+    learner: Learner = request.app.state.learner
+    return learner
+
+
 open_routes = APIRouter()
 routes = APIRouter(prefix="/api/v1", dependencies=[Depends(_authorized)])
 
@@ -120,6 +129,17 @@ async def qualify(body: QualifyRequest, request: Request) -> QualifyResponse:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from None
 
 
+@routes.post("/learn")
+async def learn(body: LearnRequest, request: Request) -> LearnReport:
+    """Learn from a run after it ended: store the outcomes from Airtable, have the reviewer
+    judge the unsure firms again, and test a lesson set drawn from the mistakes. Minutes with a
+    reviewer that reasons at length."""
+    try:
+        return await _learner(request).learn(body)
+    except UnknownProfileError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from None
+
+
 async def _limit_and_trace(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]
 ) -> Response:
@@ -144,6 +164,7 @@ def create_app(
     settings: Settings,
     factory: QualifierFactory = open_qualifier,
     finder_factory: FinderFactory = open_firm_finder,
+    learner_factory: LearnerFactory = open_learner,
 ) -> FastAPI:
     token = settings.api_token.get_secret_value() if settings.api_token else ""
     if len(token) < MIN_TOKEN_LENGTH:
@@ -154,9 +175,14 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        async with factory(settings) as qualifier, finder_factory(settings) as finder:
+        async with (
+            factory(settings) as qualifier,
+            finder_factory(settings) as finder,
+            learner_factory(settings) as learner,
+        ):
             app.state.qualifier = qualifier
             app.state.finder = finder
+            app.state.learner = learner
             yield
 
     app = FastAPI(title="lead-radar", version=__version__, lifespan=lifespan, docs_url=None)

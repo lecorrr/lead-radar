@@ -78,4 +78,37 @@ MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (profile, key)
     );
     """,
+    # 0.6.0: learning from mistakes. A stronger model's decisions on the saved pages, what
+    # happened to the leads in Airtable, and the lesson sets drawn from both, with the test
+    # that decided whether each set was used.
+    """
+    CREATE TABLE reviews (
+        run_id TEXT NOT NULL,
+        profile TEXT NOT NULL,
+        key TEXT NOT NULL,
+        model TEXT NOT NULL,
+        reviewed_at TEXT NOT NULL,
+        cost_usd REAL,
+        result_json TEXT NOT NULL,
+        PRIMARY KEY (run_id, profile, key)
+    );
+    CREATE TABLE outcomes (
+        profile TEXT NOT NULL,
+        key TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        seen_at TEXT NOT NULL,
+        PRIMARY KEY (profile, key)
+    );
+    CREATE TABLE lesson_sets (
+        id INTEGER PRIMARY KEY,
+        profile TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        status TEXT NOT NULL
+            CHECK (status IN ('active', 'replaced', 'not kept', 'pending', 'off')),
+        lessons_json TEXT NOT NULL,
+        test_json TEXT
+    );
+    CREATE INDEX lesson_sets_by_profile ON lesson_sets (profile, status);
+    """,
 )

@@ -91,11 +91,15 @@ class Candidate(_Input):
         return value
 
 
+RUN_ID_PATTERN = r"^[A-Za-z0-9_.:-]+$"
+MAX_BATCH = 25  # firms in one request to /qualify
+
+
 class QualifyRequest(_Input):
     profile: str = Field(pattern=ID_PATTERN)
     # n8n's execution id: a retried batch of the same run gets its stored answers back.
-    run_id: str = Field(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")
-    candidates: list[Candidate] = Field(max_length=25)
+    run_id: str = Field(min_length=1, max_length=80, pattern=RUN_ID_PATTERN)
+    candidates: list[Candidate] = Field(max_length=MAX_BATCH)
 
 
 class FirmsRequest(_Input):
@@ -201,6 +205,16 @@ class Assessment(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class Lessons:
+    """Corrections from closer checks of earlier answers, shown to the model in its prompt.
+    `set_id` goes into the prompt version, so every decision says which lessons it was made
+    with. Code writes each item from fixed facts, never from page or model text."""
+
+    set_id: int
+    items: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class ModelReply:
     text: str
     model: str
@@ -237,6 +251,7 @@ class LeadResult(BaseModel):
     score: int | None = None
     priority: Priority | None = None
     firm_type: str | None = None
+    fits_profile: bool | None = None  # the shown answer's; None in results stored before 0.6.0
     size: Size | None = None
     pains: list[Pain] = Field(default_factory=list)
     pitch: str | None = None
@@ -256,6 +271,8 @@ class LeadResult(BaseModel):
     model_fit: int | None = None  # the fit of the answer whose reasons and opener are shown
     model_fits: list[int] = Field(default_factory=list)  # every answer's fit, in call order
     model_scores: list[int] = Field(default_factory=list)  # every answer's score, in call order
+    # reasons left out of all the answers together: their quote is not on the website
+    unbacked: int = 0
     reasons_held: int | None = None  # how many answers found the firm fits, with backed reasons
     grade_kept: bool = False  # the grade of the last check, kept: the score is near its band
     # qualify_at, priority_b_at and priority_a_at when the grade was given; a grade is kept only
@@ -425,3 +442,107 @@ class RunReview:
     results: tuple[LeadResult, ...]
     fits: Mapping[str, int]
     calls: tuple[CallTotals, ...]
+
+
+# --- learning from mistakes ------------------------------------------------------------------
+
+LessonSource = Literal["person", "outcome", "review", "check"]
+LessonSetStatus = Literal["active", "replaced", "not kept", "pending", "off"]
+
+
+@dataclass(frozen=True, slots=True)
+class Review:
+    """A stronger model's decision about a firm, made on the pages a run read from its site."""
+
+    run_id: str
+    profile: str
+    key: str
+    model: str
+    result: LeadResult
+    cost_usd: float | None
+    reviewed_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Outcome:
+    """The Stage the people working a lead gave it in Airtable."""
+
+    profile: str
+    key: str
+    stage: str
+    seen_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Lesson:
+    """A lesson's text for the prompt, and where it was drawn from, for people: the firm and
+    run, or none for a lesson from the code checks."""
+
+    text: str
+    source: LessonSource
+    key: str | None = None
+    run_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LessonTest:
+    """How a new lesson set did against the set in use, on firms its lessons were not drawn
+    from: a mistake is a decision against the firm's reference, or a reason dropped because
+    its quote is not on the website."""
+
+    firms: int
+    mistakes_in_use: int
+    mistakes_new: int
+    kept: bool
+    why: str
+
+
+@dataclass(frozen=True, slots=True)
+class LessonSet:
+    id: int
+    profile: str
+    run_id: str
+    created_at: datetime
+    status: LessonSetStatus
+    lessons: tuple[Lesson, ...]
+    test: LessonTest | None
+
+    def for_prompt(self) -> Lessons:
+        return Lessons(self.id, tuple(lesson.text for lesson in self.lessons))
+
+
+class OutcomeIn(_Input):
+    key: str = Field(min_length=1, max_length=300)
+    stage: str = Field(min_length=1, max_length=60)
+
+
+class LearnRequest(_Input):
+    """What n8n sends after a run. `outcomes` is every lead with a Stage in Airtable; None when
+    Airtable could not be read, so the stored outcomes stay as they are."""
+
+    profile: str = Field(pattern=ID_PATTERN)
+    run_id: str = Field(min_length=1, max_length=80, pattern=RUN_ID_PATTERN)
+    outcomes: list[OutcomeIn] | None = Field(default=None, max_length=5000)
+
+
+class LearnReport(BaseModel):
+    """What one learning step did, and `text`, the same as a short note for a person."""
+
+    run_id: str
+    profile: str
+    reviewed: int
+    review_failures: int  # firms the reviewer gave no decision on (its calls failed)
+    review_model: str | None
+    review_cost_usd: float
+    outcomes: int | None  # outcomes received; None when none were sent
+    references: int  # firms of this run with a reference to compare with
+    agreed: int  # of those, decided as the reference says
+    false_leads: int  # qualified, the reference says not a lead
+    missed_leads: int  # rejected, the reference says a lead
+    dropped_quotes: int  # firms of this run with a reason dropped: its quote is not on the site
+    invalid_answers: int  # answers of this run that did not parse
+    lesson_set: int | None  # the new set's id, when one was drawn
+    lesson_status: LessonSetStatus | None
+    test: str | None  # the test of the new set, in words
+    test_cost_usd: float
+    text: str

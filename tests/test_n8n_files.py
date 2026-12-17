@@ -8,8 +8,9 @@ import re
 
 import pytest
 
-from lead_radar.airtable import WRITTEN_BY_WORKFLOW
+from lead_radar.airtable import LEAD_FIELDS, WRITTEN_BY_WORKFLOW
 from lead_radar.config import ConfigError
+from lead_radar.lessons import LEAD_STAGES, NOT_LEAD_STAGES
 from lead_radar.n8n import (
     CONFIG_FROM_ENV,
     CREDENTIALS,
@@ -80,3 +81,16 @@ def test_credentials_come_from_the_environment() -> None:
         "airtable_base_id": "appX",
         "max_firms": "5",
     }
+
+
+def test_the_workflow_reads_the_stages_that_learning_knows_and_airtable_offers() -> None:
+    [outcomes] = [
+        node
+        for node in workflows()["lead-radar"]["nodes"]
+        if node["name"] == "Outcomes from Airtable"
+    ]
+    asked = set(re.findall(r"\{Stage\}='([^']+)'", outcomes["parameters"]["url"]))
+    assert asked == LEAD_STAGES | NOT_LEAD_STAGES
+    [stage] = [spec for spec in LEAD_FIELDS if spec["name"] == "Stage"]
+    offered = {choice["name"] for choice in stage["options"]["choices"]}  # type: ignore[index]
+    assert asked <= offered

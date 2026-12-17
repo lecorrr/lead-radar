@@ -10,14 +10,24 @@ x-logging: &logging
 services:
   lead-radar:
     build: .
-    image: lead-radar:0.5.0
+    image: lead-radar:0.6.0
     environment:
       LEAD_RADAR_API_TOKEN: ${LEAD_RADAR_API_TOKEN:?run lead-radar make-env}
       LEAD_RADAR_MODEL: ${LEAD_RADAR_MODEL:-openai}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       LEAD_RADAR_OPENAI_MODEL: ${LEAD_RADAR_OPENAI_MODEL:-gpt-6-luna}
+      LEAD_RADAR_OPENAI_REASONING_EFFORT: ${LEAD_RADAR_OPENAI_REASONING_EFFORT:-low}
       # How many times the model judges each firm; the firm gets the middle score of the answers
       LEAD_RADAR_MODEL_CALLS: ${LEAD_RADAR_MODEL_CALLS:-3}
+      # The stronger model that judges some of each run's firms again when lead-radar learns
+      # from a run (README, "Learning from mistakes"); auto is openai when OPENAI_API_KEY is set
+      LEAD_RADAR_REVIEWER: ${LEAD_RADAR_REVIEWER:-auto}
+      LEAD_RADAR_REVIEWER_OPENAI_MODEL: ${LEAD_RADAR_REVIEWER_OPENAI_MODEL:-gpt-6.2-sol}
+      LEAD_RADAR_REVIEWER_REASONING_EFFORT: ${LEAD_RADAR_REVIEWER_REASONING_EFFORT:-high}
+      LEAD_RADAR_REVIEWER_MAX_OUTPUT_TOKENS: ${LEAD_RADAR_REVIEWER_MAX_OUTPUT_TOKENS:-16000}
+      LEAD_RADAR_REVIEW_LIMIT: ${LEAD_RADAR_REVIEW_LIMIT:-10}
+      LEAD_RADAR_CONCURRENCY: ${LEAD_RADAR_CONCURRENCY:-4}
+      LEAD_RADAR_LOG_LEVEL: ${LEAD_RADAR_LOG_LEVEL:-INFO}
       LEAD_RADAR_OLLAMA_URL: ${LEAD_RADAR_OLLAMA_URL:-http://host.docker.internal:11434}
       LEAD_RADAR_OLLAMA_MODEL: ${LEAD_RADAR_OLLAMA_MODEL:-gemma4:12b}
       LEAD_RADAR_DB_PATH: /data/lead-radar.sqlite3

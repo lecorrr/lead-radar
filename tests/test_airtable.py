@@ -82,3 +82,30 @@ async def test_a_base_id_is_checked_before_calling() -> None:
 def test_the_stage_field_belongs_to_people() -> None:
     assert "Stage" not in WRITTEN_BY_WORKFLOW
     assert "Lead key" in WRITTEN_BY_WORKFLOW
+
+
+async def test_a_stage_without_the_choices_learning_reads_is_reported() -> None:
+    stage = {
+        "id": "f3",
+        "name": "Stage",
+        "type": "singleSelect",
+        "options": {"choices": [{"id": "s1", "name": "New"}, {"id": "s2", "name": "Meeting"}]},
+    }
+    priority = {"id": "f4", "name": "Priority", "type": "singleSelect", "options": {}}
+    fake = FakeAirtable(tables=[{"id": "tbl1", "name": "Leads", "fields": [stage, priority]}])
+    report = await run(fake)
+    assert report.missing_choices == [  # type: ignore[attr-defined]
+        "Priority: A",
+        "Priority: B",
+        "Priority: C",
+        "Stage: Contacted",
+        "Stage: Not interested",
+        "Stage: Not a fit",
+    ]
+    assert not any(path.endswith("/fields/f3") for _, path, _ in fake.calls)
+
+
+def test_the_outcomes_learning_reads_are_choices_of_stage() -> None:
+    [stage] = [spec for spec in LEAD_FIELDS if spec["name"] == "Stage"]
+    names = [choice["name"] for choice in stage["options"]["choices"]]  # type: ignore[index]
+    assert {"Meeting", "Not a fit"} <= set(names)

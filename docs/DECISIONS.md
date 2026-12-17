@@ -258,7 +258,46 @@ With about 40 labelled firms, a share has an interval 20 to 30 points wide. That
 see a model that is badly wrong, and to find the firms worth reading, but not to prove a
 small improvement; that takes more labels.
 
-## 11. Left out on purpose
+## 11. Learning from mistakes without labels
+
+Labels from a person are the best reference, but filling in a sheet takes someone who knows the
+agency's customers, and nobody may have the time. So the service finds its own references and
+checks itself.
+
+**Chosen:** three references, in order of trust: a person's label, the agency's outcome (the
+Stage *Meeting* or *Not a fit* set in Airtable), and a second opinion from a stronger model that
+judges the firm again, alone and at length, on the pages the decision was made from. The
+mistakes against them become short lessons in the prompt.
+
+**Why lessons and not fine-tuning:** a few hundred references a year are too few to train on,
+and a lesson is a line a person can read, test and turn off. The prompt without lessons stays
+exactly the old one, so every decision made without them is still comparable.
+
+**Why the lessons are written by code:** a lesson goes into every future prompt, so text in it
+is a stronger injection channel than a website read once. Each line is built from fixed facts
+only: the profile's label for the kind of firm, the model's verdict, score and size, and what
+the reference found. A website or a model's answer has no way into it.
+
+**Why the test, and why "no worse":** a lesson drawn from a firm will always fix that firm, so
+the firms are split in two halves by a hash of their key: lessons come from one, the test runs
+on the other. On the handful of test firms a run has at first, a strict win would be luck either
+way, and the lessons come from real mistakes, so a set that makes no more mistakes than the one
+in use is used. With fewer than 5 test firms the set waits.
+
+**Why review the unsure firms first:** they are where a decision is most likely wrong, and the
+budget is 10 firms a run. A few firms drawn at random join them, since a confident decision can
+be wrong too and the unsure ones alone would teach a lopsided picture.
+
+**Considered:** having the reviewer write the lessons (a model's text in every prompt, and no way
+to test that the text says what it means); asking the reviewer about every firm (ten times the
+cost, for firms the model already agrees with itself on); using the agency's *Not interested* as
+"not a lead" (a firm can be the right kind and still not buy this year).
+
+**The limit:** nothing checks the reviewer. Until people set stages, its decisions are most of
+the references, so the lessons teach the model to judge as the reviewer does. The test only
+shows that a set does no harm against the references there are.
+
+## 12. Left out on purpose
 
 - **Sending messages.** The agency's reputation is at stake in a first message, so a person
   reads the reason and sends it. An email step would belong in n8n, after a person sets a stage.

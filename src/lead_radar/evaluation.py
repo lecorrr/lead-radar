@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,19 +30,17 @@ from lead_radar.contracts import (
     LeadResult,
     QualifyRequest,
     QualifyResponse,
-    Site,
-    SiteError,
     Snapshot,
     Status,
 )
-from lead_radar.signals import site_key
+from lead_radar.service import qualify_in_batches
 from lead_radar.store import SqliteStore
+from lead_radar.website import SavedSites
 from lead_radar.wiring import open_qualifier
 
 CASES_FILE = PROJECT_ROOT / "evals" / "cases.yaml"
 SITES_DIR = PROJECT_ROOT / "evals" / "sites"
 REPORTS_DIR = PROJECT_ROOT / "data" / "evals"
-BATCH = 25
 
 EvalSet = Literal["dev", "test"]
 
@@ -161,7 +159,7 @@ async def _run_trial(
     outcomes: list[CaseOutcome] = []
     for profile, group in by_profile.items():
         candidates = [case.candidate for case in group]
-        results = await _qualify_all(qualify, profile, candidates, f"eval-trial-{trial}")
+        results = await qualify_in_batches(qualify, profile, candidates, f"eval-trial-{trial}")
         for case, result in zip(group, results, strict=True):
             passed, got = judge(case, result)
             outcomes.append(
@@ -177,22 +175,6 @@ async def _run_trial(
                 )
             )
     return outcomes
-
-
-async def _qualify_all(
-    qualify: Callable[[QualifyRequest], Awaitable[QualifyResponse]],
-    profile: str,
-    candidates: Sequence[Candidate],
-    run_id: str,
-) -> list[LeadResult]:
-    """One result per candidate, in order, asked for in batches of the API's size."""
-    results: list[LeadResult] = []
-    for start in range(0, len(candidates), BATCH):
-        request = QualifyRequest(
-            profile=profile, run_id=run_id, candidates=list(candidates[start : start + BATCH])
-        )
-        results += (await qualify(request)).results
-    return results
 
 
 class Spend(NamedTuple):
@@ -269,20 +251,6 @@ def save_report(report: EvalReport, directory: Path = REPORTS_DIR) -> Path:
 # --- the labelled-firm eval ---------------------------------------------------------------------
 
 
-class SavedSites:
-    """The websites as a run read them, served again in place of the internet."""
-
-    def __init__(self, snapshots: Iterable[Snapshot]) -> None:
-        self._sites = {snapshot.key: snapshot.site for snapshot in snapshots}
-
-    async def read(self, url: str, *, languages: Sequence[str] = ()) -> Site:
-        del languages  # the pages are in the language they were read in
-        site = self._sites.get(site_key(url))
-        if site is None:
-            raise SiteError("unreachable", "no saved pages for this site")
-        return site
-
-
 @dataclass(frozen=True)
 class LabelEval:
     """Each trial's decisions on the labelled firms, in the order of the labels."""
@@ -325,7 +293,9 @@ async def run_label_eval(
                 ) as qualifier:
                     model_name = qualifier.model_name
                     candidates = [snapshot.candidate for _, snapshot in group]
-                    results = await _qualify_all(qualifier.qualify, profile, candidates, run_id)
+                    results = await qualify_in_batches(
+                        qualifier.qualify, profile, candidates, run_id
+                    )
                 decided += [
                     Decided(label, result)
                     for (label, _), result in zip(group, results, strict=True)

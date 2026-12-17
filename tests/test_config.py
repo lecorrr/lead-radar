@@ -166,6 +166,23 @@ def test_compose_defaults_match_the_code() -> None:
     assert checked >= 4
 
 
+# Settings of .env.example that mean something only outside Docker, where compose sets its own.
+OUTSIDE_DOCKER = {
+    "LEAD_RADAR_DB_PATH", "LEAD_RADAR_MAP_DIR", "LEAD_RADAR_OLLAMA_URL", "LEAD_RADAR_WEB_FIXTURES"
+}  # fmt: skip
+
+
+def test_every_setting_in_the_example_reaches_the_container() -> None:
+    """compose passes only the variables it names, so a setting it leaves out is silently
+    ignored in Docker."""
+    example = (PROJECT_ROOT / ".env.example").read_text(encoding="utf-8")
+    named = set(re.findall(r"^#? ?(LEAD_RADAR_[A-Z_]+)=", example, re.MULTILINE))
+    compose = yaml.safe_load((PROJECT_ROOT / "compose.yaml").read_text(encoding="utf-8"))
+    passed = set(compose["services"]["lead-radar"]["environment"])
+    assert named - OUTSIDE_DOCKER - passed == set()
+    assert "LEAD_RADAR_REVIEWER" in named
+
+
 def test_make_env_fills_only_empty_generated_secrets(tmp_path: Path) -> None:
     example = tmp_path / ".env.example"
     example.write_text(
