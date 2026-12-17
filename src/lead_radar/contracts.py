@@ -278,6 +278,36 @@ class QualifyResponse(BaseModel):
     results: list[LeadResult]
 
 
+# --- kept for checking the decisions later ------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Snapshot:
+    """A firm's website as it was read in one run, with the firm as the source described it. The
+    labelled-firm eval gives the service exactly these pages again, so a new model or prompt is
+    judged on what the old decision was made from."""
+
+    run_id: str
+    profile: str
+    key: str
+    candidate: Candidate
+    site: Site
+    saved_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class Label:
+    """A person's verdict on a firm for one profile: would they offer it the profile's service.
+    `run_id` is the run whose label sheet it came from; that run's pages are what the eval reads."""
+
+    profile: str
+    key: str
+    run_id: str
+    is_lead: bool
+    note: str
+    labelled_at: datetime
+
+
 # --- profiles (profiles/*.yaml) -------------------------------------------------------------
 
 

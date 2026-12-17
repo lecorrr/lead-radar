@@ -16,18 +16,7 @@ from lead_radar.store import SqliteStore
 from tests.conftest import NOW
 from tests.maps import AREA_ID, INSIDE, write_map
 
-
-@pytest.fixture(autouse=True)
-def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Every command here uses a temporary database and .env, never the checkout's."""
-    monkeypatch.setenv("LEAD_RADAR_DB_PATH", str(tmp_path / "radar.sqlite3"))
-    monkeypatch.setenv("LEAD_RADAR_MAP_DIR", str(tmp_path / "map"))
-    monkeypatch.setattr("lead_radar.config.ENV_FILE", tmp_path / "missing.env")
-    monkeypatch.setattr("lead_radar.cli.ENV_FILE", tmp_path / ".env")
-    monkeypatch.setattr(
-        "lead_radar.config.Settings.model_config", {**cli.Settings.model_config, "env_file": None}
-    )
-    return tmp_path
+pytestmark = pytest.mark.usefixtures("isolated")
 
 
 def every_command(parser: argparse.ArgumentParser) -> list[argparse.ArgumentParser]:
@@ -41,7 +30,7 @@ def every_command(parser: argparse.ArgumentParser) -> list[argparse.ArgumentPars
 
 def test_every_command_has_a_handler() -> None:
     commands = every_command(cli._parser())
-    assert len(commands) == 14
+    assert len(commands) == 18
     for command in commands:
         assert callable(command.get_default("handler")), command.prog
 

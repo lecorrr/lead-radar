@@ -8,6 +8,7 @@ import json
 import logging
 import sys
 from collections.abc import Callable, Sequence
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -33,11 +34,20 @@ from lead_radar.contracts import (
     RunReview,
 )
 from lead_radar.evaluation import CASES_FILE, format_report, load_cases, run_eval, save_report
+from lead_radar.labelling import (
+    LabelsError,
+    eval_labels,
+    export_sheet,
+    import_sheet,
+    report_labels,
+)
+from lead_radar.labels import SheetError
 from lead_radar.n8n import write_setup_files
 from lead_radar.osm import AreaError
 from lead_radar.osm_extract import MapError
 from lead_radar.qualify import WebsiteError, parse_website
 from lead_radar.review import compare_runs, format_review
+from lead_radar.service import UnknownProfileError
 from lead_radar.signals import site_key
 from lead_radar.store import SqliteStore
 from lead_radar.wiring import doctor, open_firm_finder, open_qualifier
@@ -52,9 +62,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     handler: Callable[[argparse.Namespace], int] = args.handler
     try:
         return handler(args)
-    except (ConfigError, AirtableError, WebsiteError, MapError, AreaError) as error:
+    except (
+        ConfigError, AirtableError, WebsiteError, MapError, AreaError, SheetError,
+        UnknownProfileError,
+    ) as error:  # fmt: skip
         print(f"lead-radar: {error}", file=sys.stderr)
         return 2
+    except LabelsError as error:
+        print(f"lead-radar: {error}", file=sys.stderr)
+        return 1
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -97,6 +113,7 @@ def _parser() -> argparse.ArgumentParser:
 
     _add_dnc(commands)
     _add_run_commands(commands)
+    _add_label_commands(commands)
     commands.add_parser("doctor", help="check settings, model, database").set_defaults(
         handler=_doctor
     )
@@ -157,6 +174,35 @@ def _add_run_commands(commands: _Commands) -> None:
     )
     recheck.add_argument("--profile", help="only this profile's firms")
     recheck.set_defaults(handler=_recheck)
+
+
+def _add_label_commands(commands: _Commands) -> None:
+    labels = commands.add_parser(
+        "labels", help="label real firms and score the decisions against your labels"
+    )
+    actions = labels.add_subparsers(required=True, metavar="action")
+    export = actions.add_parser(
+        "export", help="a CSV sheet of a run's firms to label; it does not show the decisions"
+    )
+    export.add_argument("--run", dest="run_id", help="a run id; the latest by default")
+    export.add_argument("--output", type=Path, help="a file; standard output by default")
+    export.set_defaults(handler=_labels_export)
+    import_ = actions.add_parser("import", help="read a labelled sheet back")
+    import_.add_argument("file", nargs="?", type=Path, help="the sheet; standard input by default")
+    import_.set_defaults(handler=_labels_import)
+    report = actions.add_parser(
+        "report", help="the decisions already made, against your labels; no model calls"
+    )
+    report.add_argument(
+        "--run", dest="run_id", help="this run's decisions, not those of each label's own run"
+    )
+    report.set_defaults(handler=_labels_report)
+    evaluate = actions.add_parser(
+        "eval", help="ask the model again about the labelled firms, on their saved pages"
+    )
+    evaluate.add_argument("--model", choices=MODELS, help="instead of LEAD_RADAR_MODEL")
+    evaluate.add_argument("--trials", type=_positive, default=1)
+    evaluate.set_defaults(handler=_labels_eval)
 
 
 def _port(value: str) -> int:
@@ -379,6 +425,54 @@ def _recheck(args: argparse.Namespace) -> int:
         store.close()
     whose = f"of {args.profile} " if args.profile else ""
     print(f"{due} stored firm(s) {whose}will be checked again on the next run")
+    return 0
+
+
+def _fail(problem: str) -> int:
+    print(f"lead-radar: {problem}", file=sys.stderr)
+    return 1
+
+
+def _labels_export(args: argparse.Namespace) -> int:
+    settings = _settings()
+    with closing(SqliteStore.open(settings.db_path)) as store:
+        sheet = export_sheet(store, args.run_id, load_profiles(settings.profiles_dir))
+    if args.output is None:
+        sys.stdout.buffer.write(sheet.data)
+        sys.stdout.flush()
+    else:
+        try:
+            args.output.write_bytes(sheet.data)
+        except OSError as error:
+            return _fail(f"{args.output}: {error.strerror}")
+    print(sheet.guide, file=sys.stderr)  # standard output may be the sheet
+    return 0
+
+
+def _labels_import(args: argparse.Namespace) -> int:
+    settings = _settings()
+    try:
+        data = args.file.read_bytes() if args.file else sys.stdin.buffer.read()
+    except OSError as error:
+        raise SheetError(f"{args.file}: {error.strerror}") from error
+    with closing(SqliteStore.open(settings.db_path)) as store:
+        print(import_sheet(store, data, now=datetime.now(tz=UTC)))
+    return 0
+
+
+def _labels_report(args: argparse.Namespace) -> int:
+    settings = _settings()
+    with closing(SqliteStore.open(settings.db_path)) as store:
+        print(report_labels(store, args.run_id))
+    return 0
+
+
+def _labels_eval(args: argparse.Namespace) -> int:
+    settings = _settings()
+    model_kind = args.model or settings.model
+    with closing(SqliteStore.open(settings.db_path)) as store:
+        text = asyncio.run(eval_labels(settings, store, model_kind=model_kind, trials=args.trials))
+    print(text)
     return 0
 
 

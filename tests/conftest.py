@@ -7,7 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from lead_radar.config import PROFILES_DIR, PROJECT_ROOT, load_profiles
+from lead_radar.config import PROFILES_DIR, PROJECT_ROOT, Settings, load_profiles
 from lead_radar.contracts import Candidate, Profile
 from lead_radar.llm import BaselineModel
 from lead_radar.service import Model, Qualifier, Website
@@ -16,6 +16,19 @@ from lead_radar.website import SiteReader, fixture_resolver, fixture_transport
 
 SITES_DIR = PROJECT_ROOT / "evals" / "sites"
 NOW = datetime(2026, 12, 5, 9, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Commands use a temporary database and .env, never the checkout's."""
+    monkeypatch.setenv("LEAD_RADAR_DB_PATH", str(tmp_path / "radar.sqlite3"))
+    monkeypatch.setenv("LEAD_RADAR_MAP_DIR", str(tmp_path / "map"))
+    monkeypatch.setattr("lead_radar.config.ENV_FILE", tmp_path / "missing.env")
+    monkeypatch.setattr("lead_radar.cli.ENV_FILE", tmp_path / ".env")
+    monkeypatch.setattr(
+        "lead_radar.config.Settings.model_config", {**Settings.model_config, "env_file": None}
+    )
+    return tmp_path
 
 
 @pytest.fixture

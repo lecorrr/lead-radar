@@ -229,7 +229,36 @@ first message, under the agency's legal basis.
   has none, since n8n reaches it on Docker's network. The service runs as a non-root user on a
   read-only file system.
 
-## 10. Left out on purpose
+## 10. Measuring on real firms: a blind sheet and the pages kept
+
+The eval's 17 cases were written for this project together with their sites, and the rules
+pass all of them, so they show that the pipeline and its checks work, not how well the model
+judges real firms. That needs real firms with a person's verdict, and two choices decide
+whether those numbers can be trusted.
+
+**The sheet is blind.** It shows a firm's name, website, category and city, and nothing the
+service decided. A sheet with the decision beside an empty label column is faster to fill in,
+but it asks the person to agree: the label would lean towards the decision it is meant to
+check. The report shows the decisions after the import, with each disagreement and the model's
+reason, which is when they help.
+
+**The pages are kept, as HTML.** Websites change, and a site that answered last week may not
+today, so a new model or prompt tried on the live sites would be judged on other inputs than
+the old decision. Each run keeps what it read; the labelled-firm eval gives those pages back
+through the service's own website port, and everything after the read runs as it does for
+n8n. HTML rather than the extracted text keeps the signals and the text extraction under test
+too. Compressed, a firm's pages take tens of kilobytes, so the last 5 runs are kept, plus
+whatever a label points at.
+
+**Considered:** labelling inside Airtable, where the leads already are. Airtable holds only the
+qualified firms, so it could measure precision but never recall: a lead the service turned
+down is never there to be labelled. A CSV opens in any spreadsheet and needs no account.
+
+With about 40 labelled firms, a share has an interval 20 to 30 points wide. That is enough to
+see a model that is badly wrong, and to find the firms worth reading, but not to prove a
+small improvement; that takes more labels.
+
+## 11. Left out on purpose
 
 - **Sending messages.** The agency's reputation is at stake in a first message, so a person
   reads the reason and sends it. An email step would belong in n8n, after a person sets a stage.

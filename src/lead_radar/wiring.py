@@ -17,7 +17,7 @@ from lead_radar.config import ConfigError, ModelKind, Settings, load_profiles
 from lead_radar.contracts import ModelError, describe_error
 from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel
 from lead_radar.osm_extract import FirmFinder, MapError, MapFile
-from lead_radar.service import Model, Qualifier, Store
+from lead_radar.service import Model, Qualifier, Store, Website
 from lead_radar.store import SqliteStore, StoreError
 from lead_radar.website import SiteReader, fixture_resolver, fixture_transport, resolve_host
 
@@ -84,9 +84,11 @@ async def open_qualifier(
     *,
     model_kind: ModelKind | None = None,
     store: Store | None = None,
+    website: Website | None = None,
     clock: Callable[[], datetime] = utc_now,
 ) -> AsyncIterator[Qualifier]:
-    """A Qualifier with its clients and database; everything is closed on exit."""
+    """A Qualifier with its clients and database; everything is closed on exit. The store and
+    the website reader are made from the settings unless they are given."""
     async with AsyncExitStack() as stack:
         profiles = load_profiles(settings.profiles_dir)
         if store is None:
@@ -94,7 +96,8 @@ async def open_qualifier(
             stack.callback(sqlite.close)
             store = sqlite
         model = await open_model(settings, model_kind or settings.model, stack)
-        website = open_website(settings, stack)
+        if website is None:
+            website = open_website(settings, stack)
         log.info(
             "qualifier ready model=%s profiles=%s db=%s",
             model.name, ",".join(sorted(profiles)), settings.db_path,

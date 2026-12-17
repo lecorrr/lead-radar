@@ -214,8 +214,7 @@ reason, and saves a report in `data/evals/`.
 
 These cases were written together with their sites for this project, and rules pass all of
 them: they show that the pipeline and its checks work, not how well a model judges real firms.
-After a live run, label 20 or more of the real firms by hand and add them with
-`origin: real`; the report counts them apart.
+That takes real firms labelled by a person: see [Labelling real firms](#labelling-real-firms).
 
 ### Checking a live run
 
@@ -282,6 +281,65 @@ the scores moved 1 point in the middle case and 8 at most. The decision that cha
 to a firm the model cannot settle on: in one run two of its three answers said it is not the
 kind of firm the profile is for, in another all three said it is.
 
+## Labelling real firms
+
+Every run keeps the pages each firm was judged on, so a person's labels can be set against
+the decisions, and a new model or prompt can be tried on exactly the pages an old decision
+was made from.
+
+1. Export a run's firms as a sheet (the latest run; `--run` for another):
+
+   ```
+   docker compose exec -T lead-radar lead-radar labels export > labels.csv
+   ```
+
+   It lists the firms whose website the run read: name, website, category and city, with an
+   empty label column and a note column. It does not show the decisions, so they cannot sway
+   yours. `-T` keeps the sheet apart from the guide printed beside it, which gives the
+   profile's ideal customer.
+2. Open it in LibreOffice Calc, Google Sheets or Excel (there through Data → From Text/CSV),
+   look at each website and write `lead` or `no` in the label column: would you offer this firm the profile's service? `unsure`
+   clears a label, an empty cell changes nothing, and the note is yours. Leave the key,
+   profile and run columns as they are, and save as CSV in UTF-8; commas or semicolons both
+   work.
+3. Import it:
+
+   ```
+   docker compose exec -T lead-radar lead-radar labels import < labels.csv
+   ```
+
+   A sheet with any problem, such as an unknown label word or a changed key, is refused whole,
+   and the message names the rows.
+4. Set the run's decisions against your labels, without calling the model:
+
+   ```
+   docker compose exec lead-radar lead-radar labels report
+   ```
+
+   It prints how often the two agree, the precision (of the qualified firms, how many are
+   leads) and the recall (of the leads, how many were qualified), each with a 95% interval,
+   the leads per grade, and every firm where the decision and the label differ, with the
+   model's reason and your note. `--run` compares another run's decisions.
+5. Ask the model again, on the same pages:
+
+   ```
+   docker compose exec lead-radar lead-radar labels eval --trials 3
+   ```
+
+   It runs the labelled firms through the service as n8n does, on their saved pages instead of
+   the live websites, and prints each trial, how many firms got the same decision every time,
+   and the firms decided against their label. `--model` tries another model. A trial costs
+   about what a run of those firms costs. The report is saved in `evals/` beside the database.
+
+Pages are kept for the last 5 runs, and for as long as a label points at them. Runs before
+0.5.0 kept none: their labels work with `labels report`, and for `labels eval` run
+`lead-radar recheck`, run the workflow, then export that run's sheet (your labels are filled
+in) and import it, which moves the labels to the new run's pages.
+
+With 40 labelled firms the interval for agreement is 20 to 30 points wide (34 of 40 is 71% to
+93%), and wider for precision and recall, which count fewer firms. A change smaller than the
+interval is not an improvement.
+
 ## Data and the rules it keeps
 
 - **OpenStreetMap** data is open under the ODbL: use is free with the attribution
@@ -297,8 +355,11 @@ kind of firm the profile is for, in another all three said it is.
   found through it.
 - **Personal data**: company-level data only. Role mailboxes, business phones, no names of
   people. Each lead keeps its source and the date of the check.
+- **Saved pages**: the HTML each firm was judged on is kept, compressed, for the last 5 runs and
+  for labelled firms. HTML compresses about tenfold, so a firm's pages take tens of kilobytes.
 - **Do not contact**: `lead-radar dnc add <site>` blocks a site and deletes what was stored about
-  it (delete its Airtable row by hand). `dnc list` and `dnc remove` manage the list.
+  it, its saved pages and label included (delete its Airtable row by hand). `dnc list` and
+  `dnc remove` manage the list.
 - **Nothing is sent automatically.** Before a first message to a firm in the EU, the agency needs
   its legal basis (usually a documented legitimate interest) and an opt-out in the message.
 
@@ -347,11 +408,16 @@ src/lead_radar/
   website.py       reads a site: robots.txt, public addresses, limits; saved sites for tests
   llm.py           OpenAI, Ollama and the rules baseline
   store.py         SQLite: each firm's latest check, every run's decisions, do-not-contact,
-                   model call traces
+                   model call traces, the pages each firm was judged on, labels
+  migrations.py    the database schema, as numbered migrations
   service.py       one batch of firms, end to end
   review.py        a run as text for a person, and what changed between two runs (pure)
+  labels.py        the label sheet: CSV out, labels back in (pure)
+  agreement.py     decisions against labels: precision, recall, differences (pure)
+  labelling.py     the labels commands' work, between the store and the sheet
+  evaluation.py    the eval on saved websites, and the labelled-firm eval on saved pages
   api.py, cli.py   the HTTP API for n8n, and the lead-radar command
-  wiring.py, config.py, evaluation.py, airtable.py, n8n.py
+  wiring.py, config.py, airtable.py, n8n.py
   profiles/        automation-agency.yaml, recruiting-agency.yaml
 n8n/workflows/     Lead radar, Lead radar · notify, Lead radar · errors
 n8n/tests/         tests of the Code nodes and of the workflow files

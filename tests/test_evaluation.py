@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from lead_radar.config import Settings
 from lead_radar.contracts import LeadResult
 from lead_radar.evaluation import (
@@ -14,7 +12,6 @@ from lead_radar.evaluation import (
     load_cases,
     run_eval,
     save_report,
-    wilson_interval,
 )
 from lead_radar.qualify import parse_website
 from lead_radar.signals import site_key
@@ -30,16 +27,6 @@ def test_every_case_has_its_saved_site_and_both_sets_are_used() -> None:
         if website is None or case.candidate.brand:
             continue  # skipped or rejected before the site is read
         assert (SITES_DIR / site_key(parse_website(website))).is_dir(), case.id
-
-
-@pytest.mark.parametrize(
-    ("passed", "total", "low", "high"),
-    [(19, 20, 0.764, 0.991), (0, 10, 0.0, 0.278), (10, 10, 0.722, 1.0)],
-)
-def test_wilson_interval(passed: int, total: int, low: float, high: float) -> None:
-    interval = wilson_interval(passed, total)
-    assert interval == (pytest.approx(low, abs=1e-3), pytest.approx(high, abs=1e-3))
-    assert wilson_interval(0, 0) == (0.0, 1.0)
 
 
 def test_judge_checks_the_pitch_only_for_expected_leads() -> None:

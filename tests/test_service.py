@@ -12,6 +12,7 @@ import pytest
 
 from lead_radar.contracts import (
     Dossier,
+    Label,
     ModelError,
     ModelReply,
     Profile,
@@ -389,6 +390,46 @@ async def test_a_required_signal_missing_rejects_without_the_model(
     lead = (await qualifier.qualify(request(candidate, profile="recruiting-agency"))).results[0]
     assert (lead.status, lead.reason) == ("rejected", "no careers or vacancies page")
     assert model.calls == []
+
+
+async def test_the_pages_a_firm_is_judged_on_are_kept_with_the_firm(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    qualifier = make_qualifier(profiles, reader, store)
+    lead = make_candidate(source_id="n/1")
+    no_careers = make_candidate(
+        source_id="n/2", website="lexpartners.ua", category="office=company"
+    )
+    await qualifier.qualify(request(lead))
+    await qualifier.qualify(request(no_careers, profile="recruiting-agency"))
+    labels = [
+        Label(profile, key, "run-1", is_lead=False, note="", labelled_at=Clock()())
+        for profile, key in (
+            ("automation-agency", "auditplus.com.ua"),
+            ("recruiting-agency", "lexpartners.ua"),
+        )
+    ]
+    store.save_labels(labels, cleared=[])
+    pairs = store.labelled_snapshots()
+    read = await reader.read("https://auditplus.com.ua/")
+    assert [(found.candidate, found.site) for _, found in pairs if found] == [
+        (lead, read),
+        (no_careers, await reader.read("https://lexpartners.ua/")),
+    ]
+
+
+async def test_nothing_is_kept_for_a_site_that_was_not_read(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    qualifier = make_qualifier(profiles, reader, store)
+    await qualifier.qualify(
+        request(
+            make_candidate(source_id="n/1", brand="Нова пошта", website="novaposhta.ua"),
+            make_candidate(source_id="n/2", website="down-site.com.ua"),
+            make_candidate(source_id="n/3", website=None),
+        )
+    )
+    assert store.counts()["saved_pages"] == 0
 
 
 async def test_an_unknown_profile_is_refused(

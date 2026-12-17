@@ -1,10 +1,10 @@
 """Qualifies a batch of candidate firms: one LeadResult per candidate, in the order given.
 
 Per firm: skip what was checked recently, is on the do-not-contact list or has no website; read
-the website; let code find the signals; ask the model a few times at once; judge each answer by
-what survives the checks; decide from all of them; store. Firms run concurrently up to a limit,
-each within a deadline. A retried batch of the same run gets the stored results back instead of
-a second check.
+the website and keep its pages; let code find the signals; ask the model a few times at once;
+judge each answer by what survives the checks; decide from all of them; store. Firms run
+concurrently up to a limit, each within a deadline. A retried batch of the same run gets the
+stored results back instead of a second check.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from lead_radar.contracts import (
     Signals,
     Site,
     SiteError,
+    Snapshot,
     Status,
 )
 from lead_radar.qualify import (
@@ -85,6 +86,8 @@ class Store(Protocol):
     def is_suppressed(self, *keys: str) -> bool: ...
 
     def record_call(self, call: ModelCall) -> None: ...
+
+    def save_snapshot(self, snapshot: Snapshot) -> None: ...
 
 
 class UnknownProfileError(LookupError):
@@ -267,6 +270,7 @@ class Qualifier:
             return self._save(firm, result, days=profile.recheck_unreachable_after_days)
         if site.key != firm.key and self._store.is_suppressed(site.key):
             return firm.result("skipped", f"on the do-not-contact list (as {site.key})")
+        self._keep_pages(firm, site)
         views = [parse_page(page) for page in site.pages]
         texts = tuple(page_text(view) for view in views)
         signals = read_signals(views)
@@ -290,6 +294,19 @@ class Qualifier:
             firm, site, texts=texts, signals=signals, answers=answers, reachable=reachable
         )
         return self._save(firm, result, days=profile.recheck_after_days)
+
+    def _keep_pages(self, firm: _Firm, site: Site) -> None:
+        """Save the pages the firm is judged on, so the decision can be checked on them later."""
+        self._store.save_snapshot(
+            Snapshot(
+                run_id=firm.run_id,
+                profile=firm.profile.name,
+                key=firm.key,
+                candidate=firm.candidate,
+                site=site,
+                saved_at=firm.now,
+            )
+        )
 
     async def _assess_all(
         self, firm: _Firm, dossier: Dossier

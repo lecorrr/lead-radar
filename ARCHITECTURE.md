@@ -22,7 +22,7 @@ model, but it never contacts a firm and never writes to the CRM.
 
 ## Modules
 
-The service is one flat package, `src/lead_radar/`, about 2,400 statements.
+The service is one flat package, `src/lead_radar/`, about 3,300 statements.
 
 | File | Owns | May import |
 |---|---|---|
@@ -33,21 +33,25 @@ The service is one flat package, `src/lead_radar/`, about 2,400 statements.
 | `osm_extract.py` | The map file: download with the .md5 check, weekly refresh, the old copy kept when a refresh fails; five filtered pyosmium passes; one search at a time, with saved scans | contracts, osm, httpx, osmium |
 | `website.py` | Reading a site: robots.txt, public-address check before every request, redirects, size and time limits; the saved-sites stand-in | contracts, signals, httpx |
 | `llm.py` | OpenAI (Responses API, strict schema, not stored), Ollama (local, schema-held), and the rules baseline | contracts, qualify, openai, httpx |
-| `store.py` | SQLite: each firm's latest check and when to look again, every run's decisions, the do-not-contact list, a trace of every model call; numbered migrations | contracts |
-| `service.py` | One batch: skip, read, assess, check, decide, store, per firm, concurrently, each within a deadline | contracts, signals, qualify, store (types) |
+| `store.py` | SQLite: each firm's latest check and when to look again, every run's decisions, the do-not-contact list, a trace of every model call, the pages each firm was judged on (the last 5 runs, and labelled firms), a person's labels | contracts, migrations |
+| `migrations.py` | The schema as numbered migrations, never edited once shipped | |
+| `service.py` | One batch: skip, read and keep the pages, assess, check, decide, store, per firm, concurrently, each within a deadline | contracts, signals, qualify, store (types) |
 | `config.py` | Settings from the environment (unknown `LEAD_RADAR_*` names are errors), profiles from YAML, `.env` setup | contracts |
 | `wiring.py` | The only place that picks implementations; `doctor` | everything above |
 | `api.py` | FastAPI: bearer token, body size limit, request ids, the four routes | service, osm_extract, wiring |
 | `review.py` | **Logic.** A run as text for a person: every decision with the fit of each of the model's answers, the reasons, the opener and what the model calls cost; and what changed between two runs | contracts |
+| `labels.py` | **Logic.** The label sheet: a run's firms as CSV without their decisions, a filled-in sheet read back (any separator, every problem named, all or nothing), what an import changes | contracts |
+| `agreement.py` | **Logic.** Decisions against labels: agreement, precision, recall with Wilson intervals, leads per grade, the differences; several trials side by side | contracts, review |
+| `labelling.py` | The labels commands' work: export, import, report and the labelled-firm eval, between the store and the sheet | labels, agreement, evaluation, store |
 | `cli.py` | The `lead-radar` command; parses and calls | everything |
-| `evaluation.py` | The eval: cases, run on saved sites, score, Wilson interval, report | service, wiring |
+| `evaluation.py` | The evals: cases on saved sites, and labelled firms on their saved pages, both through the real service | service, wiring, agreement |
 | `airtable.py`, `n8n.py` | Setup: the Airtable table, and n8n's credentials and filled workflows | config |
 | `profiles/*.yaml` | A domain: who the agency is, the ideal customer, map tags, pitches, scoring | |
 
 `tests/test_boundaries.py` enforces the two rules that keep it modular: `contracts`,
-`signals`, `qualify`, `review` and `osm` load no I/O library (no httpx, openai, sqlite3,
-FastAPI, pyosmium), and the adapters (`website`, `llm`, `store`, `osm_extract`) import no other
-adapter, no service and no wiring.
+`signals`, `qualify`, `review`, `osm`, `labels`, `agreement` and `migrations` load no I/O
+library (no httpx, openai, sqlite3, FastAPI, pyosmium), and the adapters (`website`, `llm`,
+`store`, `osm_extract`) import no other adapter, no service and no wiring.
 
 ## Finding the firms
 
@@ -108,7 +112,9 @@ adapter, no service and no wiring.
    (`Accept-Language: uk, ru;q=0.9, en;q=0.8`), as a browser would: without it, two Kyiv sites
    answered in Ukrainian on one run and in Russian on the next; with it, doba.ua answered in
    Ukrainian on the last run, while msp.ua still answered in Russian. A site that cannot be read
-   is rejected and looked at again in 7 days.
+   is rejected and looked at again in 7 days. The pages read are kept with the firm (a
+   snapshot), compressed, so the decision can be checked later on exactly what it was made
+   from (see *Checking decisions against a person*).
 3. **Signals** (`signals.py`), by code: role mailboxes only (info@, office@; a personal address
    is never kept), phones, a contact form, a client portal, a careers page, a chat widget.
 4. **Ask the model** (`llm.py` with `qualify.build_messages`): the profile, the firm's facts,
@@ -144,19 +150,51 @@ adapter, no service and no wiring.
    qualified on its last check and is rejected now is marked `dropped`, and n8n clears its
    Airtable row.
 
+## Checking decisions against a person
+
+The eval's cases show that the pipeline and its checks work; how well the service judges real
+firms takes a person's labels.
+
+1. **The sheet** (`labels.write_sheet`): `lead-radar labels export` writes the firms of a run
+   whose website was read, sorted by name, as CSV (UTF-8 with the byte-order mark Excel needs
+   for Cyrillic). It is blind: name, website, category and city, and no decision, score or
+   reason, so the decision cannot sway the label. Cells that a spreadsheet would run as a
+   formula (`=`, `+`, `-`, `@` first) are written as text, since the map and websites are
+   written by anyone. Labels the firm already has are filled in.
+2. **The import** (`labels.read_sheet`, `labels.label_changes`): the columns are found by name,
+   the separator from the header (a spreadsheet in a Ukrainian locale saves with `;`), and the
+   label words are a short closed list. Every problem is collected with its row number and any
+   problem refuses the whole sheet. Each label must name a firm its run checked; the store
+   enforces that in the same transaction, so a sheet from another database or with an edited
+   key changes nothing. A label points at the run of the sheet it was last imported from, and
+   that run's pages are what the eval reads.
+3. **The report** (`agreement.py`): agreement, precision and recall with 95% Wilson intervals,
+   leads per grade among the qualified, and each difference, the most confident first.
+4. **The eval on saved pages** (`evaluation.run_label_eval`): the labelled firms go through the
+   real `Qualifier` with `SavedSites` as its website reader, which serves the snapshot of each
+   firm and nothing else, so no website is fetched and the inputs are the old decision's
+   inputs. Everything after the read runs as it does for n8n: signals, required signals, the
+   model asked `LEAD_RADAR_MODEL_CALLS` times, the checks and the decision. Each trial starts
+   from an empty database, so nothing counts as checked recently and no grade is kept.
+
+Snapshots are kept for the last 5 runs: the first snapshot of a new run deletes the older
+runs' ones, except those a label points at. `dnc add` deletes a firm's snapshots and label
+with the rest.
+
 ## State
 
 | What | Where |
 |---|---|
-| Each firm's latest check and recheck date, every run's decisions, do-not-contact list, model call traces | SQLite, `LEAD_RADAR_DB_PATH` (a Docker volume) |
+| Each firm's latest check and recheck date, every run's decisions, do-not-contact list, model call traces, the pages each firm was judged on, labels | SQLite, `LEAD_RADAR_DB_PATH` (a Docker volume) |
 | The map file and the saved scans | `LEAD_RADAR_MAP_DIR` (in Docker `/data/map`, on the same volume) |
 | Qualified leads, and the stage a person gives them | Airtable |
 | Workflows, credentials (encrypted with `N8N_ENCRYPTION_KEY`), executions | n8n's volume |
-| Eval reports | `data/evals/` |
+| Eval reports | `data/evals/`; the labelled-firm eval's in `evals/` beside the database |
 
-The SQLite schema changes only by appending to `store.MIGRATIONS`; `PRAGMA user_version`
+The SQLite schema changes only by appending to `migrations.MIGRATIONS`; `PRAGMA user_version`
 records how many ran, and a database newer than the code is refused. Migration 2 (0.3.0)
 added the run history, filled from the latest checks, and the call number of a model call.
+Migration 3 (0.5.0) added the saved pages and the labels.
 `lead-radar recheck` makes stored firms due again without touching either.
 
 ## Threat model
@@ -171,7 +209,8 @@ What can go wrong, and what was decided:
 | A website tells the model to rate it highly (prompt injection) | The page is marked as data; the model has no tools and cannot send anything; reasons need exact quotes; the score and status are decided by code; an injection case is in the eval |
 | The model invents facts or contact details | Quotes are checked against the page text; contacts come from code, never from the model; the opener is checked for links, emails, phones and prices |
 | A huge page or a slow site stalls a run | 1.5 MB per page, 10 s per request, 90 s per firm, 4 firms at a time, 512 KB request bodies |
-| Personal data is collected without need | Company-level data only: role mailboxes, business phones, no names. Each lead keeps its source link and check date. `dnc add` blocks a site and deletes what was stored. Nothing is sent to a firm automatically |
+| Personal data is collected without need | Company-level data only: role mailboxes, business phones, no names. Each lead keeps its source link and check date. Saved pages are public business pages, kept for 5 runs. `dnc add` blocks a site and deletes what was stored, saved pages and labels included. Nothing is sent to a firm automatically |
+| A label sheet carries a formula that runs when it is opened (CSV injection) | Names and addresses come from the map and websites, which anyone can edit: a cell that starts with `=`, `+`, `-` or `@` is written with a leading `'`, so a spreadsheet shows it as text |
 | Secrets leak | `.env` is git-ignored; n8n credentials are imported from a temporary file that the setup deletes; tokens are never logged |
 | A source is overloaded by us, or used against its terms | The map comes from Geofabrik's free downloads, about once a week; no query server is asked (see docs/DECISIONS.md on Overpass). Websites: robots.txt honoured, an identifying User-Agent, at most 4 requests per site |
 | A broken or swapped map download | https only, redirects included (an http address in a redirect is asked for over https); the file must match the `.md5` published beside it and be readable by pyosmium before it replaces the copy; at most 4 GB; a failed refresh keeps the old copy |
@@ -196,7 +235,7 @@ The reasoning behind the main choices, with the alternatives, is in
   from one Code node.
 - **Another model**: `LEAD_RADAR_OPENAI_MODEL` or `LEAD_RADAR_OLLAMA_MODEL`; another provider
   is a class in `llm.py` with an `assess` method, chosen in `wiring.py`. Run `lead-radar eval`
-  before and after.
+  and `lead-radar labels eval` before and after.
 - **A new signal** (an online booking widget, a job board link): a field in
   `contracts.Signals`, its detection in `signals.read_signals`, and if it should move the score,
   a weight in the profile's `scoring`.

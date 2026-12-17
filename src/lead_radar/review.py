@@ -49,16 +49,16 @@ def _firm_lines(result: LeadResult, fit: int | None) -> list[str]:
         head += ", was qualified"
     lines = [f"[{head}] {result.name} | {result.key} | {result.category_label or result.category}"]
     if result.site_error is not None:
-        return [*lines, f"    {_short(result.reason, 110)}"]
+        return [*lines, f"    {shorten(result.reason, 110)}"]
     lines.append(
-        f"    size {result.size or '-'} | {_answers(result, fit)} | {_short(result.reason, 90)}"
+        f"    size {result.size or '-'} | {_answers(result, fit)} | {shorten(result.reason, 90)}"
     )
     lines.extend(
-        f"    why: {_short(pain.text, 80)} «{_short(pain.evidence, 70)}»"
+        f"    why: {shorten(pain.text, 80)} «{shorten(pain.evidence, 70)}»"
         for pain in result.pains[:2]
     )
     if result.status == "qualified" and result.opener:
-        lines.append(f"    opener: {_short(result.opener, 150)}")
+        lines.append(f"    opener: {shorten(result.opener, 150)}")
     return lines
 
 
@@ -135,7 +135,8 @@ def _summary_lines(review: RunReview) -> list[str]:
     return lines
 
 
-def _short(text: str | None, limit: int) -> str:
+def shorten(text: str | None, limit: int) -> str:
+    """One line of at most `limit` characters."""
     flat = " ".join((text or "").split())
     return flat if len(flat) <= limit else flat[: limit - 1] + "…"
 
@@ -149,7 +150,7 @@ def compare_runs(old: RunReview, new: RunReview) -> str:
     changed = [key for key in both if _decision(before[key]) != _decision(after[key])]
     lines.append(f"decisions: {len(both) - len(changed)} the same, {len(changed)} changed")
     lines.extend(
-        f"  {_state(before[key])} -> {_state(after[key])}: {after[key].name} | {key}"
+        f"  {decision_text(before[key])} -> {decision_text(after[key])}: {after[key].name} | {key}"
         for key in changed
     )
     kept = [
@@ -167,7 +168,8 @@ def compare_runs(old: RunReview, new: RunReview) -> str:
     else:
         lines.append("grades: no firm qualified in both runs")
     lines.extend(
-        f"  {_state(before[key])} -> {_state(after[key])}: {after[key].name}" for key in regraded
+        f"  {decision_text(before[key])} -> {decision_text(after[key])}: {after[key].name}"
+        for key in regraded
     )
     moves = sorted((abs((after[key].score or 0) - (before[key].score or 0)), key) for key in kept)
     if moves:
@@ -188,7 +190,8 @@ def _decision(result: LeadResult) -> bool:
     return result.status == "qualified"
 
 
-def _state(result: LeadResult) -> str:
+def decision_text(result: LeadResult) -> str:
+    """A decision in a few words: "B 74", "rejected" or "site unreachable"."""
     if result.status == "qualified":
         return f"{result.priority} {result.score}"
     return f"site {result.site_error}" if result.site_error is not None else "rejected"

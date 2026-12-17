@@ -6,9 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from lead_radar.contracts import LeadResult
-from lead_radar.store import MIGRATIONS, ModelCall, SqliteStore, StoreError
-from tests.conftest import NOW
+from lead_radar.contracts import Label, LeadResult, Page, Site, Snapshot
+from lead_radar.migrations import MIGRATIONS
+from lead_radar.store import (
+    SNAPSHOT_RUNS_KEPT,
+    ModelCall,
+    SqliteStore,
+    StoreError,
+    UnknownCheckError,
+)
+from tests.conftest import NOW, make_candidate
 
 
 def result(key: str = "firm.ua", status: str = "qualified") -> LeadResult:
@@ -240,3 +247,141 @@ def test_a_model_call_keeps_which_of_the_firms_calls_it_was(tmp_path: Path) -> N
     conn = sqlite3.connect(path)
     assert conn.execute("SELECT call FROM model_calls ORDER BY id").fetchall() == [(1,), (2,), (3,)]
     conn.close()
+
+
+def snapshot(run_id: str, key: str = "firm.ua", *, hours: int = 0) -> Snapshot:
+    site = Site(
+        url=f"https://{key}/",
+        key=key,
+        pages=(
+            Page(f"https://{key}/", "<html><body>Первинні документи вручну</body></html>"),
+            Page(f"https://{key}/kontakty", "<p>info@" + key + "</p>"),
+        ),
+    )
+    return Snapshot(
+        run_id=run_id,
+        profile="p",
+        key=key,
+        candidate=make_candidate(website=key),
+        site=site,
+        saved_at=NOW + timedelta(hours=hours),
+    )
+
+
+def label(key: str = "firm.ua", run_id: str = "r1", *, is_lead: bool = True) -> Label:
+    return Label(profile="p", key=key, run_id=run_id, is_lead=is_lead, note="так", labelled_at=NOW)
+
+
+def checked(store: SqliteStore, run_id: str, key: str = "firm.ua", *, hours: int = 0) -> None:
+    """A firm checked in a run, with the pages it was judged on."""
+    stored = result(key).model_copy(update={"checked_at": NOW + timedelta(hours=hours)})
+    store.save(stored, profile="p", run_id=run_id, recheck_after=NOW)
+    store.save_snapshot(snapshot(run_id, key, hours=hours))
+
+
+def test_saved_pages_come_back_as_they_were_read(store: SqliteStore) -> None:
+    checked(store, "r1")
+    store.save_labels([label()], cleared=[])
+    [(found_label, found)] = store.labelled_snapshots()
+    assert found_label == label()
+    assert found == snapshot("r1")
+    assert store.counts()["saved_pages"] == 1
+
+
+def test_only_the_latest_runs_keep_their_pages_and_labelled_pages_stay(
+    store: SqliteStore,
+) -> None:
+    checked(store, "r1", "kept.ua")
+    checked(store, "r1", "dropped.ua")
+    store.save_labels([label("kept.ua")], cleared=[])
+    newer = [f"r{number}" for number in range(2, SNAPSHOT_RUNS_KEPT + 2)]
+    for hours, run_id in enumerate(newer, start=1):
+        checked(store, run_id, "dropped.ua", hours=hours)
+    assert store.snapshot_runs() == [*reversed(newer), "r1"]
+    [(_, kept)] = store.labelled_snapshots()
+    assert kept is not None
+    assert kept.key == "kept.ua"
+    assert store.counts()["saved_pages"] == SNAPSHOT_RUNS_KEPT + 1
+
+
+def test_saving_the_same_firm_again_in_a_run_keeps_one_copy(store: SqliteStore) -> None:
+    checked(store, "r1")
+    store.save_snapshot(snapshot("r1", hours=1))
+    assert store.counts()["saved_pages"] == 1
+
+
+def test_a_label_must_name_a_firm_its_run_checked_and_none_is_kept_otherwise(
+    store: SqliteStore,
+) -> None:
+    checked(store, "r1")
+    unknown = label("other.ua")
+    with pytest.raises(UnknownCheckError, match=r"run r1 did not check other\.ua") as raised:
+        store.save_labels([label(), unknown], cleared=[])
+    assert raised.value.label == unknown
+    assert store.labels() == []
+    with pytest.raises(UnknownCheckError):
+        store.save_labels([label(run_id="r2")], cleared=[])
+
+
+def test_a_label_is_replaced_by_a_later_one_and_can_be_cleared(store: SqliteStore) -> None:
+    checked(store, "r1")
+    checked(store, "r2", hours=1)
+    checked(store, "r2", "other.ua", hours=1)
+    store.save_labels([label(), label("other.ua", "r2")], cleared=[])
+    changed = label(run_id="r2", is_lead=False)
+    store.save_labels([changed], cleared=[("p", "other.ua")])
+    assert store.labels() == [changed]
+    assert store.counts()["labels"] == 1
+
+
+def test_labels_are_paired_with_the_decision_of_their_run_or_of_a_named_run(
+    store: SqliteStore,
+) -> None:
+    checked(store, "r1")
+    store.save(
+        result(status="rejected").model_copy(update={"checked_at": NOW + timedelta(hours=1)}),
+        profile="p",
+        run_id="r2",
+        recheck_after=NOW,
+    )
+    store.save_labels([label()], cleared=[])
+    [(_, own)] = store.labelled_checks()
+    [(_, later)] = store.labelled_checks("r2")
+    [(_, missing)] = store.labelled_checks("r3")
+    assert own is not None
+    assert later is not None
+    assert (own.status, later.status, missing) == ("qualified", "rejected", None)
+
+
+def test_a_run_lists_its_decisions_with_their_profiles(store: SqliteStore) -> None:
+    checked(store, "r1", "b.ua")
+    checked(store, "r1", "a.ua")
+    checked(store, "r2", "c.ua", hours=1)
+    assert [(check.profile, check.result.key) for check in store.checks_of("r1")] == [
+        ("p", "a.ua"),
+        ("p", "b.ua"),
+    ]
+    assert store.checks_of("none") == []
+
+
+def test_do_not_contact_forgets_saved_pages_and_labels(store: SqliteStore) -> None:
+    checked(store, "r1")
+    store.save_labels([label()], cleared=[])
+    store.suppress("firm.ua", note="", now=NOW)
+    assert store.labelled_snapshots() == []
+    assert (store.counts()["saved_pages"], store.counts()["labels"]) == (0, 0)
+
+
+def test_a_version_2_database_gets_the_tables_for_pages_and_labels(tmp_path: Path) -> None:
+    path = tmp_path / "radar.sqlite3"
+    conn = sqlite3.connect(path)
+    for number, script in enumerate(MIGRATIONS[:2], start=1):
+        conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {number};\nCOMMIT;")
+    conn.close()
+    store = SqliteStore.open(path)
+    try:
+        checked(store, "r1")
+        store.save_labels([label()], cleared=[])
+        assert [found.key for found, _ in store.labelled_snapshots()] == ["firm.ua"]
+    finally:
+        store.close()

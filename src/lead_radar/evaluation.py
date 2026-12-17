@@ -1,14 +1,20 @@
-"""The eval: scripted firms with saved websites and the outcome a person expects, run through the
-real service (real website reader, real checks) with the model chosen, scored, and reported with
-a 95% interval. Each case says where it came from; the report counts per origin and per set, and
-the test set is for checking a change, not for tuning the prompt.
+"""The evals. Both run firms through the real service (its checks, its decision) with the model
+chosen, and report with 95% intervals.
+
+The cases eval: scripted firms with saved websites, read by the real website reader, and the
+outcome a person expects. Each case says where it came from; the report counts per origin and
+per set, and the test set is for checking a change, not for tuning the prompt.
+
+The labelled-firm eval: real firms a person labelled, each given the pages a run read from its
+website, so a new model or prompt is judged on exactly what the old decision was made from.
 """
 
 from __future__ import annotations
 
 import json
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, NamedTuple
@@ -16,8 +22,20 @@ from typing import Literal, NamedTuple
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from lead_radar.agreement import Agreement, Decided, format_trials, wilson_interval
 from lead_radar.config import PROJECT_ROOT, ConfigError, ModelKind, Settings
-from lead_radar.contracts import Candidate, LeadResult, QualifyRequest, QualifyResponse, Status
+from lead_radar.contracts import (
+    Candidate,
+    Label,
+    LeadResult,
+    QualifyRequest,
+    QualifyResponse,
+    Site,
+    SiteError,
+    Snapshot,
+    Status,
+)
+from lead_radar.signals import site_key
 from lead_radar.store import SqliteStore
 from lead_radar.wiring import open_qualifier
 
@@ -98,16 +116,6 @@ def load_cases(path: Path = CASES_FILE) -> list[EvalCase]:
     return cases
 
 
-def wilson_interval(passed: int, total: int, z: float = 1.96) -> tuple[float, float]:
-    if total == 0:
-        return 0.0, 1.0
-    p = passed / total
-    denominator = 1 + z * z / total
-    centre = (p + z * z / (2 * total)) / denominator
-    half = z * ((p * (1 - p) / total + z * z / (4 * total * total)) ** 0.5) / denominator
-    return max(0.0, centre - half), min(1.0, centre + half)  # rounding can land outside 0..1
-
-
 def judge(case: EvalCase, result: LeadResult) -> tuple[bool, str]:
     """Pass when the status matches and, for an expected lead, the pitch too if one is given."""
     got = result.status if result.pitch is None else f"{result.status} ({result.pitch})"
@@ -152,29 +160,39 @@ async def _run_trial(
         by_profile[case.profile].append(case)
     outcomes: list[CaseOutcome] = []
     for profile, group in by_profile.items():
-        for start in range(0, len(group), BATCH):
-            chunk = group[start : start + BATCH]
-            request = QualifyRequest(
-                profile=profile,
-                run_id=f"eval-trial-{trial}",
-                candidates=[case.candidate for case in chunk],
-            )
-            response = await qualify(request)
-            for case, result in zip(chunk, response.results, strict=True):
-                passed, got = judge(case, result)
-                outcomes.append(
-                    CaseOutcome(
-                        case_id=case.id,
-                        set=case.set,
-                        origin=case.origin,
-                        trial=trial,
-                        passed=passed,
-                        expected=_expected(case),
-                        got=got,
-                        reason=result.reason,
-                    )
+        candidates = [case.candidate for case in group]
+        results = await _qualify_all(qualify, profile, candidates, f"eval-trial-{trial}")
+        for case, result in zip(group, results, strict=True):
+            passed, got = judge(case, result)
+            outcomes.append(
+                CaseOutcome(
+                    case_id=case.id,
+                    set=case.set,
+                    origin=case.origin,
+                    trial=trial,
+                    passed=passed,
+                    expected=_expected(case),
+                    got=got,
+                    reason=result.reason,
                 )
+            )
     return outcomes
+
+
+async def _qualify_all(
+    qualify: Callable[[QualifyRequest], Awaitable[QualifyResponse]],
+    profile: str,
+    candidates: Sequence[Candidate],
+    run_id: str,
+) -> list[LeadResult]:
+    """One result per candidate, in order, asked for in batches of the API's size."""
+    results: list[LeadResult] = []
+    for start in range(0, len(candidates), BATCH):
+        request = QualifyRequest(
+            profile=profile, run_id=run_id, candidates=list(candidates[start : start + BATCH])
+        )
+        results += (await qualify(request)).results
+    return results
 
 
 class Spend(NamedTuple):
@@ -245,4 +263,136 @@ def save_report(report: EvalReport, directory: Path = REPORTS_DIR) -> Path:
     path.write_text(
         json.dumps(report.model_dump(mode="json"), indent=2, ensure_ascii=False), encoding="utf-8"
     )
+    return path
+
+
+# --- the labelled-firm eval ---------------------------------------------------------------------
+
+
+class SavedSites:
+    """The websites as a run read them, served again in place of the internet."""
+
+    def __init__(self, snapshots: Iterable[Snapshot]) -> None:
+        self._sites = {snapshot.key: snapshot.site for snapshot in snapshots}
+
+    async def read(self, url: str, *, languages: Sequence[str] = ()) -> Site:
+        del languages  # the pages are in the language they were read in
+        site = self._sites.get(site_key(url))
+        if site is None:
+            raise SiteError("unreachable", "no saved pages for this site")
+        return site
+
+
+@dataclass(frozen=True)
+class LabelEval:
+    """Each trial's decisions on the labelled firms, in the order of the labels."""
+
+    model: str
+    created_at: datetime
+    trials: tuple[Agreement, ...]
+    left_out: tuple[Label, ...]  # labelled firms whose pages are no longer kept
+    spend: Spend
+
+
+async def run_label_eval(
+    settings: Settings,
+    labelled: Sequence[tuple[Label, Snapshot | None]],
+    *,
+    model_kind: ModelKind,
+    trials: int,
+) -> LabelEval:
+    """Ask the model again about the labelled firms, on their saved pages, through the service as
+    it runs for n8n. Each trial starts from an empty database, so no firm counts as checked
+    recently and no grade is kept from before."""
+    if trials < 1:
+        raise ValueError("trials must be at least 1")
+    by_profile: dict[str, list[tuple[Label, Snapshot]]] = defaultdict(list)
+    for label, snapshot in labelled:
+        if snapshot is not None:
+            by_profile[label.profile].append((label, snapshot))
+    agreements: list[Agreement] = []
+    spend = Spend(0, 0, 0.0)
+    model_name = ""
+    for trial in range(1, trials + 1):
+        run_id = f"labels-trial-{trial}"
+        store = SqliteStore.open(":memory:")
+        try:
+            decided: list[Decided] = []
+            for profile, group in by_profile.items():
+                saved = SavedSites(snapshot for _, snapshot in group)
+                async with open_qualifier(
+                    settings, model_kind=model_kind, store=store, website=saved
+                ) as qualifier:
+                    model_name = qualifier.model_name
+                    candidates = [snapshot.candidate for _, snapshot in group]
+                    results = await _qualify_all(qualifier.qualify, profile, candidates, run_id)
+                decided += [
+                    Decided(label, result)
+                    for (label, _), result in zip(group, results, strict=True)
+                ]
+            spend = spend.plus(store.run_cost(run_id))
+        finally:
+            store.close()
+        agreements.append(Agreement(tuple(decided)))
+    left_out = tuple(label for label, snapshot in labelled if snapshot is None)
+    return LabelEval(model_name, datetime.now(tz=UTC), tuple(agreements), left_out, spend)
+
+
+def format_label_eval(report: LabelEval) -> str:
+    firms = len(report.trials[0].firms) if report.trials else 0
+    prompts = sorted(
+        {
+            firm.result.prompt_version
+            for trial in report.trials
+            for firm in trial.firms
+            if firm.result is not None and firm.result.prompt_version
+        }
+    )
+    prompt = f", prompt {', '.join(prompts)}" if prompts else ""
+    heading = (
+        f"model {report.model}{prompt}, {len(report.trials)} trial(s) "
+        f"on the saved pages of {firms} labelled firms"
+    )
+    lines = [format_trials(report.trials, heading)]
+    if report.left_out:
+        keys = ", ".join(label.key for label in report.left_out)
+        lines.append(f"left out, their pages are no longer kept: {len(report.left_out)} ({keys})")
+    spend = report.spend
+    lines.append(
+        f"tokens {spend.input_tokens} in, {spend.output_tokens} out; cost ${spend.cost_usd:.4f}"
+    )
+    return "\n".join(lines)
+
+
+def save_label_eval(report: LabelEval, directory: Path) -> Path:
+    """The trials' decisions as JSON beside the database, to compare with later runs."""
+    directory.mkdir(parents=True, exist_ok=True)
+    safe_model = report.model.replace(":", "-").replace("/", "-")
+    path = directory / f"{report.created_at:%Y%m%dT%H%M%SZ}-labels-{safe_model}.json"
+    data = {
+        "model": report.model,
+        "created_at": report.created_at.isoformat(),
+        "trials": len(report.trials),
+        "left_out": [label.key for label in report.left_out],
+        "input_tokens": report.spend.input_tokens,
+        "output_tokens": report.spend.output_tokens,
+        "cost_usd": round(report.spend.cost_usd, 6),
+        "decisions": [
+            {
+                "trial": number,
+                "profile": firm.label.profile,
+                "key": firm.label.key,
+                "is_lead": firm.label.is_lead,
+                "note": firm.label.note,
+                "status": firm.result.status,
+                "priority": firm.result.priority,
+                "score": firm.result.score,
+                "reason": firm.result.reason,
+            }
+            for number, trial in enumerate(report.trials, start=1)
+            for firm in trial.firms
+            if firm.result is not None
+        ],
+    }
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     return path

@@ -1,8 +1,6 @@
-"""SQLite: which firms were checked and when to look at them again, the do-not-contact list, and a
-trace of every model call (model, prompt version, tokens, time, cost, the raw answer).
-
-Schema changes are numbered migrations: PRAGMA user_version counts the ones that ran, and a
-migration that shipped is never edited; a change is a new one at the end.
+"""SQLite: which firms were checked and when to look at them again, the do-not-contact list, a
+trace of every model call (model, prompt version, tokens, time, cost, the raw answer), the pages
+each firm was judged on, and a person's labels. The schema is in migrations.py.
 """
 
 from __future__ import annotations
@@ -10,73 +8,43 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+import zlib
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from lead_radar.contracts import CallTotals, LeadResult, RunReview
-
-MIGRATIONS: tuple[str, ...] = (
-    """
-    CREATE TABLE firms (
-        profile TEXT NOT NULL,
-        key TEXT NOT NULL,
-        source_id TEXT NOT NULL,
-        run_id TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('qualified', 'rejected')),
-        checked_at TEXT NOT NULL,
-        recheck_after TEXT NOT NULL,
-        result_json TEXT NOT NULL,
-        PRIMARY KEY (profile, key)
-    );
-    CREATE TABLE do_not_contact (
-        key TEXT PRIMARY KEY,
-        added_at TEXT NOT NULL,
-        note TEXT NOT NULL DEFAULT ''
-    );
-    CREATE TABLE model_calls (
-        id INTEGER PRIMARY KEY,
-        run_id TEXT NOT NULL,
-        key TEXT NOT NULL,
-        model TEXT NOT NULL,
-        prompt_version TEXT NOT NULL,
-        attempt INTEGER NOT NULL,
-        outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'invalid', 'error')),
-        input_tokens INTEGER NOT NULL,
-        output_tokens INTEGER NOT NULL,
-        duration_ms INTEGER NOT NULL,
-        cost_usd REAL,
-        answer TEXT NOT NULL,
-        created_at TEXT NOT NULL
-    );
-    CREATE INDEX model_calls_by_run ON model_calls (run_id);
-    """,
-    # 0.3.0: every run's decisions are kept (firms holds only the latest per firm), so a past
-    # run can be reviewed and two runs compared; a model call says which of a firm's calls it was.
-    """
-    CREATE TABLE checks (
-        run_id TEXT NOT NULL,
-        profile TEXT NOT NULL,
-        key TEXT NOT NULL,
-        status TEXT NOT NULL CHECK (status IN ('qualified', 'rejected')),
-        checked_at TEXT NOT NULL,
-        result_json TEXT NOT NULL,
-        PRIMARY KEY (run_id, profile, key)
-    );
-    INSERT INTO checks (run_id, profile, key, status, checked_at, result_json)
-        SELECT run_id, profile, key, status, checked_at, result_json FROM firms;
-    ALTER TABLE model_calls ADD COLUMN call INTEGER NOT NULL DEFAULT 1;
-    """,
+from lead_radar.contracts import (
+    CallTotals,
+    Candidate,
+    Label,
+    LeadResult,
+    Page,
+    RunReview,
+    Site,
+    Snapshot,
 )
+from lead_radar.migrations import MIGRATIONS
+
+# Saved pages are kept for this many of the latest runs, and for as long as a label points at
+# them. HTML compresses about tenfold, so a firm's pages take tens of kilobytes.
+SNAPSHOT_RUNS_KEPT = 5
 
 CallOutcome = Literal["ok", "invalid", "error"]
 
 
 class StoreError(Exception):
     """The database is unusable, for example newer than this code."""
+
+
+class UnknownCheckError(StoreError):
+    """A label names a firm that the run it came from did not check."""
+
+    def __init__(self, label: Label) -> None:
+        super().__init__(f"run {label.run_id} did not check {label.key} for {label.profile}")
+        self.label = label
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +80,15 @@ class Suppressed:
     key: str
     added_at: datetime
     note: str
+
+
+@dataclass(frozen=True, slots=True)
+class StoredCheck:
+    """One decision of one run, with the profile it was made for."""
+
+    profile: str
+    run_id: str
+    result: LeadResult
 
 
 class SqliteStore:
@@ -246,7 +223,7 @@ class SqliteStore:
 
     def suppress(self, key: str, *, note: str, now: datetime) -> int:
         """Put a firm on the do-not-contact list and delete what is stored about it: its latest
-        check, its history and the model's answers about it.
+        check, its history, the model's answers about it, its saved pages and its label.
 
         Returns the number of latest checks deleted, one per profile that had checked it.
         """
@@ -257,8 +234,9 @@ class SqliteStore:
                 (key, now.isoformat(), note),
             )
             deleted = conn.execute("DELETE FROM firms WHERE key = ?", (key,)).rowcount
-            conn.execute("DELETE FROM checks WHERE key = ?", (key,))
-            conn.execute("DELETE FROM model_calls WHERE key = ?", (key,))
+            for table in ("checks", "model_calls", "snapshots", "labels"):
+                # the table names are this tuple's constants; the key is bound
+                conn.execute(f"DELETE FROM {table} WHERE key = ?", (key,))  # noqa: S608
         return int(deleted)
 
     def unsuppress(self, key: str) -> bool:
@@ -358,17 +336,196 @@ class SqliteStore:
         )
         return RunReview(run_id=run_id, results=results, fits=fits, calls=calls)
 
+    def checks_of(self, run_id: str) -> list[StoredCheck]:
+        """Every decision a run stored, in the order they were made."""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT profile, run_id, result_json FROM checks WHERE run_id = ? "
+                "ORDER BY checked_at, key",
+                (run_id,),
+            ).fetchall()
+        return [StoredCheck(row[0], row[1], LeadResult.model_validate_json(row[2])) for row in rows]
+
+    def save_snapshot(self, snapshot: Snapshot) -> None:
+        """Keep the pages a firm is judged on. The first page of a new run makes room: only the
+        latest SNAPSHOT_RUNS_KEPT runs keep theirs, and pages a label points at are kept."""
+        with self._transaction() as conn:
+            known = conn.execute(
+                "SELECT 1 FROM snapshots WHERE run_id = ? LIMIT 1", (snapshot.run_id,)
+            ).fetchone()
+            if known is None:
+                conn.execute(
+                    """
+                    DELETE FROM snapshots
+                    WHERE run_id NOT IN (
+                        SELECT run_id FROM snapshots GROUP BY run_id
+                        ORDER BY MAX(saved_at) DESC LIMIT ?
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM labels
+                        WHERE labels.run_id = snapshots.run_id
+                          AND labels.profile = snapshots.profile AND labels.key = snapshots.key
+                    )
+                    """,
+                    (SNAPSHOT_RUNS_KEPT - 1,),
+                )
+            conn.execute(
+                """
+                INSERT INTO snapshots (run_id, profile, key, saved_at, candidate_json, site)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT (run_id, profile, key) DO UPDATE SET
+                    saved_at = excluded.saved_at, candidate_json = excluded.candidate_json,
+                    site = excluded.site
+                """,
+                (
+                    snapshot.run_id,
+                    snapshot.profile,
+                    snapshot.key,
+                    snapshot.saved_at.isoformat(),
+                    snapshot.candidate.model_dump_json(),
+                    _pack_site(snapshot.site),
+                ),
+            )
+
+    def snapshot_runs(self) -> list[str]:
+        """The runs that still have saved pages, the newest first."""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT run_id FROM snapshots GROUP BY run_id ORDER BY MAX(saved_at) DESC"
+            ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def labels(self) -> list[Label]:
+        with self._transaction() as conn:
+            rows = conn.execute("SELECT * FROM labels ORDER BY profile, key").fetchall()
+        return [_label(row) for row in rows]
+
+    def save_labels(self, labels: Sequence[Label], *, cleared: Sequence[tuple[str, str]]) -> None:
+        """Store labels and remove the (profile, key) pairs in `cleared`, all or nothing. A label
+        must name a firm its run checked; UnknownCheckError says which one did not."""
+        with self._transaction() as conn:
+            for label in labels:
+                # the WHERE also settles a parsing ambiguity of INSERT ... SELECT ... ON CONFLICT
+                cursor = conn.execute(
+                    """
+                    INSERT INTO labels (profile, key, run_id, is_lead, note, labelled_at)
+                    SELECT ?, ?, ?, ?, ?, ?
+                    WHERE EXISTS (
+                        SELECT 1 FROM checks WHERE run_id = ? AND profile = ? AND key = ?
+                    )
+                    ON CONFLICT (profile, key) DO UPDATE SET
+                        run_id = excluded.run_id, is_lead = excluded.is_lead,
+                        note = excluded.note, labelled_at = excluded.labelled_at
+                    """,
+                    (
+                        label.profile,
+                        label.key,
+                        label.run_id,
+                        int(label.is_lead),
+                        label.note,
+                        label.labelled_at.isoformat(),
+                        label.run_id,
+                        label.profile,
+                        label.key,
+                    ),
+                )
+                if cursor.rowcount == 0:
+                    raise UnknownCheckError(label)
+            conn.executemany("DELETE FROM labels WHERE profile = ? AND key = ?", cleared)
+
+    def labelled_checks(self, run_id: str | None = None) -> list[tuple[Label, LeadResult | None]]:
+        """Each label with the decision about its firm: the decision of the run the label came
+        from, or of `run_id` when given; None when that run did not check the firm."""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT labels.*, checks.result_json FROM labels
+                LEFT JOIN checks ON checks.profile = labels.profile AND checks.key = labels.key
+                    AND checks.run_id = COALESCE(?, labels.run_id)
+                ORDER BY labels.profile, labels.key
+                """,
+                (run_id,),
+            ).fetchall()
+        return [
+            (
+                _label(row),
+                None
+                if row["result_json"] is None
+                else LeadResult.model_validate_json(row["result_json"]),
+            )
+            for row in rows
+        ]
+
+    def labelled_snapshots(self) -> list[tuple[Label, Snapshot | None]]:
+        """Each label with the pages its firm was judged on in the label's run; None when they
+        are gone (a run before 0.5.0 saved none)."""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT labels.*, snapshots.saved_at, snapshots.candidate_json, snapshots.site
+                FROM labels
+                LEFT JOIN snapshots ON snapshots.run_id = labels.run_id
+                    AND snapshots.profile = labels.profile AND snapshots.key = labels.key
+                ORDER BY labels.profile, labels.key
+                """
+            ).fetchall()
+        return [(_label(row), _snapshot(row)) for row in rows]
+
     def counts(self) -> dict[str, int]:
         with self._transaction() as conn:
             firms = dict(conn.execute("SELECT status, COUNT(*) FROM firms GROUP BY status"))
             calls = conn.execute("SELECT COUNT(*) FROM model_calls").fetchone()[0]
             blocked = conn.execute("SELECT COUNT(*) FROM do_not_contact").fetchone()[0]
+            labels = conn.execute("SELECT COUNT(*) FROM labels").fetchone()[0]
+            saved = conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]
         return {
             "qualified": int(firms.get("qualified", 0)),
             "rejected": int(firms.get("rejected", 0)),
             "do_not_contact": int(blocked),
             "model_calls": int(calls),
+            "labels": int(labels),
+            "saved_pages": int(saved),
         }
+
+
+def _pack_site(site: Site) -> bytes:
+    """A site's pages as compressed JSON: HTML shrinks about tenfold."""
+    data = {
+        "url": site.url,
+        "key": site.key,
+        "pages": [{"url": page.url, "html": page.html} for page in site.pages],
+    }
+    return zlib.compress(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+
+def _unpack_site(blob: bytes) -> Site:
+    data = json.loads(zlib.decompress(blob).decode("utf-8"))
+    pages = tuple(Page(page["url"], page["html"]) for page in data["pages"])
+    return Site(url=data["url"], key=data["key"], pages=pages)
+
+
+def _label(row: sqlite3.Row) -> Label:
+    return Label(
+        profile=row["profile"],
+        key=row["key"],
+        run_id=row["run_id"],
+        is_lead=bool(row["is_lead"]),
+        note=row["note"],
+        labelled_at=datetime.fromisoformat(row["labelled_at"]),
+    )
+
+
+def _snapshot(row: sqlite3.Row) -> Snapshot | None:
+    if row["site"] is None:
+        return None
+    return Snapshot(
+        run_id=row["run_id"],
+        profile=row["profile"],
+        key=row["key"],
+        candidate=Candidate.model_validate_json(row["candidate_json"]),
+        site=_unpack_site(row["site"]),
+        saved_at=datetime.fromisoformat(row["saved_at"]),
+    )
 
 
 def _fit_score(answer: str) -> int | None:

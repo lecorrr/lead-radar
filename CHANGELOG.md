@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.5.0 (2026-12-17)
+
+The eval's 17 cases show that the pipeline and its checks work, but they were written for this
+project, and the rules pass all of them. This version measures the decisions on real firms,
+labelled by a person.
+
+- Every run keeps the pages each firm was judged on, compressed, beside the decision: for the
+  last 5 runs, and for as long as a label points at them. `dnc add` deletes them with the rest.
+- `lead-radar labels export` writes a run's firms whose website was read as a CSV sheet to label
+  in any spreadsheet. The sheet is blind: name, website, category and city, and no decision, so
+  the decision cannot sway the label. Cells a spreadsheet would run as a formula are written as
+  text.
+- `lead-radar labels import` reads the filled-in sheet back, with commas or semicolons. Any
+  problem refuses the whole sheet and names its rows; a label must name a firm its run checked.
+- `lead-radar labels report` sets a run's decisions against the labels without calling the
+  model: agreement, precision and recall with 95% intervals, leads per grade, and every firm
+  where the two differ, with the model's reason and the person's note.
+- `lead-radar labels eval` asks the model again about the labelled firms, through the service
+  as n8n runs it, on their saved pages instead of the live websites, so a new model or prompt
+  is judged on what the old decision was made from. Several trials show how steady the
+  decisions are.
+- `doctor` counts the labels and saved pages. The database has a new migration, which runs on
+  start.
+
 ## 0.4.2 (2026-12-17)
 
 From preparing the recorded demo, where checking a quote on a firm's site by hand failed and a
