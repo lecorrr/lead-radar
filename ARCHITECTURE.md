@@ -34,7 +34,9 @@ The service is one flat package, `src/lead_radar/`, about 4,000 statements.
 |---|---|---|
 | `contracts.py` | The shared types: candidate, request and response, page, signals, the model's answer, the profile; the two error types the adapters raise | pydantic |
 | `signals.py` | **Logic.** HTML to visible text, links worth following, role mailboxes, phones, contact form, client portal, careers page, chat widget, language | contracts, bs4 |
-| `qualify.py` | **Logic.** Website address checks, the prompt (versioned) and its JSON schema, which parts of each answer survive (quotes, pitch, opener), each answer's score, the decision from all of them and the grade margin | contracts, signals |
+| `qualify.py` | **Logic.** Website address checks, the prompt (versioned) and its JSON schema, which parts of each answer survive (pitch, opener; quotes through `quotes.py`), each answer's score, the decision from all of them and the grade margin | contracts, signals, quotes |
+| `quotes.py` | **Logic.** The quote check: a reason stays when its quote is on a page the model saw, with each dropped reason's problem; the kept quote in the site's wording and a link to it | contracts, signals |
+| `quote_causes.py` | **Logic.** Why a quote is not on the pages: the closest text and a likely cause | contracts, quotes, signals |
 | `osm.py` | **Logic.** An area from its boundary ways (joined end to end into rings), inside or not (even-odd over all rings), map objects to candidates | contracts |
 | `osm_extract.py` | The map file: download with the .md5 check, weekly refresh, the old copy kept when a refresh fails; five filtered pyosmium passes; one search at a time, with saved scans | contracts, osm, httpx, osmium |
 | `website.py` | Reading a site: robots.txt, public-address check before every request, redirects, size and time limits; the saved-sites stand-in | contracts, signals, httpx |
@@ -52,14 +54,15 @@ The service is one flat package, `src/lead_radar/`, about 4,000 statements.
 | `labels.py` | **Logic.** The label sheet: a run's firms as CSV without their decisions, a filled-in sheet read back (any separator, every problem named, all or nothing), what an import changes | contracts |
 | `agreement.py` | **Logic.** Decisions against labels: agreement, precision, recall with Wilson intervals, leads per grade, the differences; several trials side by side | contracts, review |
 | `labelling.py` | The labels commands' work: export, import, report and the labelled-firm eval, between the store and the sheet | labels, agreement, evaluation, store |
-| `cli.py`, `cli_learning.py`, `cli_common.py` | The `lead-radar` command; parses and calls. `cli_learning.py` has the labels, learn and lessons commands | everything |
+| `quote_report.py` | The `quotes` command's work: a run's answers and saved pages from the store, each quote checked again and each dropped one explained, each firm's count compared with the run's; the report as text | quote_causes, quotes, qualify, signals, store |
+| `cli.py`, `cli_learning.py`, `cli_common.py` | The `lead-radar` command; parses and calls. `cli_learning.py` has the labels, learn, lessons and quotes commands | everything |
 | `evaluation.py` | The evals: cases on saved sites, and labelled firms on their saved pages, both through the real service | service, wiring, agreement |
 | `airtable.py`, `n8n.py` | Setup: the Airtable table, and n8n's credentials and filled workflows | config |
 | `profiles/*.yaml` | A domain: who the agency is, the ideal customer, map tags, pitches, scoring | |
 
 `tests/test_boundaries.py` enforces the two rules that keep it modular: `contracts`,
-`signals`, `qualify`, `review`, `osm`, `labels`, `agreement`, `lessons` and `migrations` load
-no I/O library (no httpx, openai, sqlite3, FastAPI, pyosmium), and the adapters (`website`,
+`signals`, `qualify`, `quotes`, `quote_causes`, `review`, `osm`, `labels`, `agreement`,
+`lessons` and `migrations` load no I/O library (no httpx, openai, sqlite3, FastAPI, pyosmium), and the adapters (`website`,
 `llm`, `store`, `learning_store`, `osm_extract`) import no other adapter, no service and no
 wiring.
 
@@ -232,6 +235,20 @@ runs at a time, so a retried request waits and then finds the work done.
    and `qualify.prompt_version` names it (`qualify-v2+L3`), so every decision and model call
    says which lessons it was made with. Without a set the prompt is exactly `qualify-v2`. The
    rules baseline takes no lessons.
+
+Why reasons are dropped (`lead-radar quotes`, `quote_report.report_dropped_quotes`): for a run
+whose pages are saved, each answer a decision was made from (`store.answers_of`) is parsed
+again and its quotes checked on the pages read again from the saved copies, the way the run read
+them (`signals.page_text`). `quote_causes.explain` takes each quote not on the site through the
+causes in order: the words in look-alike characters, the letters with other spaces or marks
+(both exact, on folded text); then the runs of two or more of the quote's words that a page has
+(`_pieces`), grouped into passages: in pieces from different places is *joined*; every word in
+order in one passage, aligned word by word, is *words left out*; most of them, or a run of words
+at least 0.85 alike character by character, is *changed words*; then *another language*, when
+the pages have none of the quote's language or a page in another language is at least 0.1 more
+alike than any in the quote's; else *own words*. The same-language causes come first because a
+Ukrainian page may hold an English sentence. Each firm's dropped reasons are counted again and
+compared with the count the run stored, so the report says when the pages read differently now.
 
 ## State
 

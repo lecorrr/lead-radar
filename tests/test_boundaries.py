@@ -12,8 +12,8 @@ import pytest
 
 PACKAGE = Path(__file__).resolve().parents[1] / "src" / "lead_radar"
 LOGIC = (
-    "contracts", "signals", "qualify", "review", "osm", "labels", "agreement", "lessons",
-    "migrations",
+    "contracts", "signals", "qualify", "quotes", "quote_causes", "review", "osm", "labels",
+    "agreement", "lessons", "migrations",
 )  # fmt: skip
 ADAPTERS = ("website", "llm", "store", "learning_store", "osm_extract")
 IO_LIBRARIES = {

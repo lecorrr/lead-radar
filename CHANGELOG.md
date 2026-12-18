@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.2 (2026-12-18)
+
+Five firms of every live run had a reason dropped because its quote was not on the site, before
+and after the quote lesson came into use. This version shows why.
+
+- `lead-radar quotes` lists a run's dropped reasons: each quote beside the closest text on the
+  run's saved pages, how alike they are, and a likely cause: look-alike characters, spacing or
+  punctuation, joined from different places, words left out, changed words, another language,
+  or the model's own words. It makes no model call. It counts each firm's dropped reasons again
+  and says when the count is not the run's.
+- The thresholds are measured on the eval sites: the closest text to an unrelated quote from
+  another firm's site is 0.4 to 0.5 alike on three full pages (up to 0.81 for four words), a
+  near copy 0.88 or more. On 40 quotes of each kind and length made from those sites, joined
+  quotes and quotes with words left out got their cause every time, near copies 37 to 40 times,
+  and an unrelated quote of four words was taken for changed words 3 times.
+- The quote check moved from `qualify.py` to its own `quotes.py`, unchanged: the prompt and
+  every decision are the same as in 0.6.1.
+
 ## 0.6.1 (2026-12-18)
 
 From the first live runs of the learning step.

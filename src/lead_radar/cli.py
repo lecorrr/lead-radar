@@ -41,6 +41,7 @@ from lead_radar.n8n import write_setup_files
 from lead_radar.osm import AreaError
 from lead_radar.osm_extract import MapError
 from lead_radar.qualify import WebsiteError, parse_website
+from lead_radar.quote_report import QuoteReportError
 from lead_radar.review import compare_runs, format_review
 from lead_radar.service import UnknownProfileError
 from lead_radar.signals import site_key
@@ -62,7 +63,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ) as error:  # fmt: skip
         print(f"lead-radar: {error}", file=sys.stderr)
         return 2
-    except LabelsError as error:
+    except (LabelsError, QuoteReportError) as error:
         print(f"lead-radar: {error}", file=sys.stderr)
         return 1
 

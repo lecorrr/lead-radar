@@ -94,6 +94,9 @@ LEAD_RADAR_MODEL=baseline LEAD_RADAR_REVIEWER=baseline LEAD_RADAR_DB_PATH=/tmp/d
   uv run lead-radar learn
 ```
 
+`LEAD_RADAR_DB_PATH=/tmp/demo.sqlite3 uv run lead-radar quotes` then says that no reason was
+dropped: the rules quote the pages exactly.
+
 The firms of a city, straight from the map (the first time this downloads about 890 MB into
 `data/map/`):
 
@@ -428,6 +431,41 @@ lessons until a new set passes its test. `learn` runs the step by hand for the l
 the reasoning and the answer. The note gives each run's cost. A test, run only when a new lesson
 set is drawn, asks `gpt-6-luna` about up to 30 firms twice: at most about $0.10.
 
+### Why reasons are dropped
+
+A reason stays only if its quote is on a page the model saw, word for word (case, quote marks,
+dashes and spacing aside). The learning note counts the firms that had a reason dropped; to see
+why,
+
+```
+docker compose exec lead-radar lead-radar quotes
+```
+
+lists the latest run's dropped reasons, or another run's with `--run` while its pages are saved
+(the latest 5 runs). It reads the saved pages again and makes no model call, so it costs nothing.
+Each quote stands beside the closest text on the pages, with how alike the two are and a likely
+cause, the first of these that fits:
+
+| Cause | What the pages show | Points to |
+|---|---|---|
+| look-alike characters | the same words in characters that look alike: a Latin letter for a Cyrillic one, another dash, an invisible mark | the check: fold those characters |
+| spacing or punctuation | the same letters, with other spaces or marks between them | the check: compare letters only |
+| joined | the quote's words in pieces from different places | the model: one passage per quote |
+| words left out | every word in one passage, with more words between them | the model: copy the passage whole |
+| changed words | a near copy, with words changed, added or in another form | the model, or a check that takes near copies |
+| another language | pages in another language, or a page in another language clearly closer | the model: quote in the page's language |
+| own words | no near copy: the model put it in its own words or made it up | the model |
+
+A quote of fewer than 4 words is *too short*, and one that an earlier reason of the same answer
+already gave is *repeated*. Likeness is measured character by character. On three full pages, the
+closest text to an unrelated quote from another firm's site is 0.4 to 0.5 alike (up to 0.81 for
+four words), and a near copy is 0.88 or more, so below 0.85 likeness alone is not taken as a
+cause; the text is shown either way. On quotes made from the eval sites (40 of each kind and
+length, 4 to 30 words), joined quotes and quotes with words left out got their cause every time
+and near copies 37 to 40 times; an unrelated quote of four words was taken for changed words 3
+times in 40, and of six words or more at most once. The last line says whether each firm's count
+of dropped reasons, counted again, is the run's: if not, its pages no longer read as they did.
+
 ## Data and the rules it keeps
 
 - **OpenStreetMap** data is open under the ODbL: use is free with the attribution
@@ -496,6 +534,8 @@ src/lead_radar/
   contracts.py     shared types: candidate, signals, the model's answer, the result, the profile
   signals.py       HTML to visible text and facts (pure)
   qualify.py       the prompt, the checks on the answer, the score and the decision (pure)
+  quotes.py        the quote check: a reason stays when its quote is on the site (pure)
+  quote_causes.py  why a quote is not on the site: the closest text and the cause (pure)
   osm.py           the area from its boundary, inside or not, map objects to firms (pure)
   osm_extract.py   the map file: download, weekly refresh, the pyosmium passes, saved scans
   website.py       reads a site: robots.txt, public addresses, limits; saved sites for tests
@@ -510,11 +550,12 @@ src/lead_radar/
   labels.py        the label sheet: CSV out, labels back in (pure)
   agreement.py     decisions against labels: precision, recall, differences (pure)
   labelling.py     the labels commands' work, between the store and the sheet
+  quote_report.py  the quotes command: a run's answers and saved pages checked again, as text
   lessons.py       references, mistakes, lessons and the test that keeps them (pure)
   learning.py      the learning step: stages, the reviewer, the test runs on saved pages
   evaluation.py    the eval on saved websites, and the labelled-firm eval on saved pages
   api.py, cli.py   the HTTP API for n8n, and the lead-radar command (cli_learning.py has the
-                   labels, learn and lessons commands; cli_common.py what they share)
+                   labels, learn, lessons and quotes commands; cli_common.py what they share)
   wiring.py, config.py, airtable.py, n8n.py
   profiles/        automation-agency.yaml, recruiting-agency.yaml
 n8n/workflows/     Lead radar, Lead radar · notify, Lead radar · errors

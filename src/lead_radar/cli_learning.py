@@ -1,6 +1,6 @@
 """The parts of the `lead-radar` command that check decisions and learn from them: the label sheet
-(`labels`), the learning step (`learn`) and the lessons it keeps (`lessons`). Each command
-parses its arguments and calls functions that live elsewhere."""
+(`labels`), the learning step (`learn`), the lessons it keeps (`lessons`) and why reasons were
+dropped (`quotes`). Each command parses its arguments and calls functions that live elsewhere."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from lead_radar.labelling import eval_labels, export_sheet, import_sheet, report
 from lead_radar.labels import SheetError
 from lead_radar.learning_store import LearningStore
 from lead_radar.lessons import format_lesson_sets
+from lead_radar.quote_report import format_quote_report, report_dropped_quotes
 from lead_radar.store import SqliteStore
 from lead_radar.wiring import open_learner
 
@@ -45,6 +46,13 @@ def add_commands(commands: _Commands) -> None:
     lessons.add_argument("action", nargs="?", choices=("show", "off"), default="show")
     lessons.add_argument("--profile", default="automation-agency")
     lessons.set_defaults(handler=_lessons)
+    quotes = commands.add_parser(
+        "quotes", help="why a run's reasons were dropped: each quote beside the closest page text"
+    )
+    quotes.add_argument(
+        "--run", dest="run_id", help="a run id; the latest run with saved pages by default"
+    )
+    quotes.set_defaults(handler=_quotes)
 
 
 def _add_labels(commands: _Commands) -> None:
@@ -155,4 +163,11 @@ def _lessons(args: argparse.Namespace) -> int:
             )
             return 0
         print(format_lesson_sets(records.lesson_sets(args.profile)))
+    return 0
+
+
+def _quotes(args: argparse.Namespace) -> int:
+    settings = command_settings()
+    with closing(SqliteStore.open(settings.db_path)) as store:
+        print(format_quote_report(report_dropped_quotes(store, args.run_id)))
     return 0

@@ -20,7 +20,8 @@ from lead_radar.contracts import (
     describe_error,
 )
 from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel, openai_cost_usd
-from lead_radar.qualify import PROMPT_VERSION, ground_pains, parse_answer
+from lead_radar.qualify import PROMPT_VERSION, parse_answer
+from lead_radar.quotes import ground_pains
 from tests.conftest import make_candidate
 
 ANSWER = {

@@ -94,6 +94,15 @@ class StoredCheck:
     result: LeadResult
 
 
+@dataclass(frozen=True, slots=True)
+class StoredAnswer:
+    """An answer of the model that a decision was made from: which firm, which of its calls."""
+
+    key: str
+    call: int
+    text: str
+
+
 class SqliteStore:
     def __init__(self, path: Path | str) -> None:
         self._path = str(path)
@@ -457,6 +466,17 @@ class SqliteStore:
                 (run_id,),
             ).fetchone()
         return int(row[0]), int(row[1])
+
+    def answers_of(self, run_id: str) -> list[StoredAnswer]:
+        """The answers a run's decisions were made from, by firm and call: each call's answer
+        that parsed. A retried answer that did not parse, and a call that failed, brought none."""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT key, call, answer FROM model_calls WHERE run_id = ? AND outcome = 'ok' "
+                "ORDER BY key, call, id",
+                (run_id,),
+            ).fetchall()
+        return [StoredAnswer(str(row[0]), int(row[1]), str(row[2])) for row in rows]
 
     def active_lessons(self, profile: str) -> Lessons | None:
         """The lessons the model is shown for a profile; None when no set is in use."""

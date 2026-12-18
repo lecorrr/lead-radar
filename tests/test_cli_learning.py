@@ -1,8 +1,10 @@
-"""The `learn` and `lessons` commands, on a run of the rules baseline on the saved websites."""
+"""The `learn`, `lessons` and `quotes` commands, on a run of the rules baseline on the saved
+websites."""
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -93,3 +95,23 @@ def test_lessons_are_listed_and_can_be_turned_off(
     assert "set 1 is off and will not be used again" in capsys.readouterr().out
     cli.main(["lessons"])
     assert capsys.readouterr().out.startswith("set 1 off,")
+
+
+def test_quotes_reports_the_latest_run(run: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    capsys.readouterr()
+    assert cli.main(["quotes"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert re.fullmatch(
+        r"No reason was dropped in run cli-\S+ \(10 answer\(s\) about 10 firm\(s\)\)\.", lines[0]
+    )
+    assert lines[-1] == (
+        "The pages of 10 firm(s) were read again, and each firm's count of dropped reasons is the "
+        "run's."
+    )
+    assert cli.main(["quotes", "--run", "n8n-404"]) == 1
+    assert "run n8n-404 stored no decisions; runs with saved pages: cli-" in capsys.readouterr().err
+
+
+def test_quotes_without_a_run_says_why(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["quotes"]) == 1
+    assert "no run has saved pages yet" in capsys.readouterr().err

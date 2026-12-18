@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from lead_radar.store import (
     SNAPSHOT_RUNS_KEPT,
     ModelCall,
     SqliteStore,
+    StoredAnswer,
     StoreError,
     UnknownCheckError,
 )
@@ -165,6 +167,21 @@ def call(run_id: str, *, call_number: int = 1, key: str = "firm.ua") -> ModelCal
         created_at=NOW,
         call=call_number,
     )
+
+
+def test_a_runs_answers_are_the_ones_its_decisions_were_made_from(store: SqliteStore) -> None:
+    store.record_call(replace(call("r1", key="b.ua"), outcome="invalid", answer="not json"))
+    store.record_call(replace(call("r1", key="b.ua"), attempt=2, answer='{"b": 1}'))
+    store.record_call(replace(call("r1", call_number=2, key="a.ua"), answer='{"a": 2}'))
+    store.record_call(replace(call("r1", key="a.ua"), answer='{"a": 1}'))
+    store.record_call(replace(call("r1", call_number=3, key="a.ua"), outcome="error", answer="x"))
+    store.record_call(call("r2"))
+    assert store.answers_of("r1") == [
+        StoredAnswer("a.ua", 1, '{"a": 1}'),
+        StoredAnswer("a.ua", 2, '{"a": 2}'),
+        StoredAnswer("b.ua", 1, '{"b": 1}'),
+    ]
+    assert store.answers_of("none") == []
 
 
 def test_a_version_1_database_keeps_its_checks_as_history(tmp_path: Path) -> None:
