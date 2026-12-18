@@ -33,6 +33,7 @@ from lead_radar.lessons import (
     judge_test,
     learning_note,
     lesson_from,
+    merge_check_lessons,
     mistakes,
     references,
     tally,
@@ -215,6 +216,55 @@ def test_the_code_checks_add_a_lesson_for_each_way_quotes_failed_past_a_share(
 
 def test_no_firms_no_check_lessons() -> None:
     assert check_lessons(firms=0, dropped_firms=0, dropped=Unbacked(), answers=0, invalid=0) == []
+
+
+# the lesson about quotes not on the site as 0.6.0 to 0.6.2 wrote it
+OLDER_QUOTE_LESSON = (
+    "Quotes: reasons were dropped because their evidence was not on the website word for word. "
+    "Copy evidence exactly as it stands in the page text, without translating, shortening or "
+    "joining sentences."
+)
+
+
+@pytest.mark.parametrize(
+    ("found", "in_use", "kept"),
+    [
+        pytest.param([], [SHORT_QUOTE_LESSON], [SHORT_QUOTE_LESSON], id="while the run needs none"),
+        pytest.param(
+            [QUOTE_LESSON],
+            [SHORT_QUOTE_LESSON],
+            [SHORT_QUOTE_LESSON, QUOTE_LESSON],
+            id="beside the run's",
+        ),
+        pytest.param(
+            [SHORT_QUOTE_LESSON],
+            [SHORT_QUOTE_LESSON, QUOTE_LESSON],
+            [SHORT_QUOTE_LESSON, QUOTE_LESSON],
+            id="once each",
+        ),
+        pytest.param(
+            [ANSWER_LESSON, REPEATED_QUOTE_LESSON, QUOTE_LESSON, SHORT_QUOTE_LESSON],
+            [],
+            [SHORT_QUOTE_LESSON, QUOTE_LESSON, REPEATED_QUOTE_LESSON, ANSWER_LESSON],
+            id="in one order",
+        ),
+        pytest.param([], [OLDER_QUOTE_LESSON], [], id="not in an older wording"),
+        pytest.param([], [], [], id="none"),
+    ],
+)
+def test_a_new_set_keeps_the_check_lessons_in_use(
+    found: list[str], in_use: list[str], kept: list[str]
+) -> None:
+    merged = merge_check_lessons(
+        [Lesson(text, "check") for text in found], [Lesson(text, "check") for text in in_use]
+    )
+    assert merged == [Lesson(text, "check") for text in kept]
+
+
+def test_a_lesson_from_a_mistake_is_drawn_again_not_kept() -> None:
+    review = Lesson("A tax advisor: you qualified it.", "review", "taxbridge.com.ua", "n8n-1")
+    merged = merge_check_lessons([], [review, Lesson(SHORT_QUOTE_LESSON, "check")])
+    assert merged == [Lesson(SHORT_QUOTE_LESSON, "check")]
 
 
 def test_lessons_come_from_the_lesson_half_once_each_up_to_the_limit() -> None:

@@ -39,6 +39,7 @@ from lead_radar.lessons import (
     is_lesson_firm,
     judge_test,
     learning_note,
+    merge_check_lessons,
     mistakes,
     references,
     tally,
@@ -123,8 +124,14 @@ class Learner:
             answers=answers,
             invalid=invalid,
         )
-        drawn = draw_lessons(mistakes(self._decisions(profile, found)), checks=checks)
-        new_set, test_cost = await self._consider(profile, request.run_id, drawn, found, now)
+        active = self._records.active_set(profile.name)
+        in_use = () if active is None else active.lessons
+        drawn = draw_lessons(
+            mistakes(self._decisions(profile, found)), checks=merge_check_lessons(checks, in_use)
+        )
+        new_set, test_cost = await self._consider(
+            profile, request.run_id, drawn, found, now, in_use=in_use
+        )
         report = LearnReport(
             run_id=request.run_id,
             profile=profile.name,
@@ -244,14 +251,14 @@ class Learner:
         drawn: Sequence[Lesson],
         found: Mapping[str, Reference],
         now: datetime,
+        *,
+        in_use: Sequence[Lesson],
     ) -> tuple[LessonSet | None, float]:
         """Test a new lesson set against the one in use and store it with the outcome; None
         when there is nothing new to try. Also what the test cost.
 
         Nothing is new when the lessons are those in use, when a person turned these lessons
         off, or when the latest set had these lessons and as many firms to test them on."""
-        active = self._records.active_set(profile.name)
-        in_use = () if active is None else active.lessons
         earlier = self._records.lesson_sets(profile.name)
         texts = _texts(drawn)
         if not drawn or texts == _texts(in_use):

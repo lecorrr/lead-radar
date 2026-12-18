@@ -219,11 +219,14 @@ runs at a time, so a retried request waits and then finds the work done.
    that run's decision; a stage is compared with the firm's latest decision.
 4. **The note's counts** (`lessons.tally`): the run's decisions against their references, and
    the code's own checks: firms with a reason dropped, answers that did not parse.
-5. **Lessons** (`lessons.draw_lessons`, `lesson_from`): the code checks' fixed lessons (when 15%
-   of the firms had a reason dropped, one for each cause the check recorded: too short, not on
-   the site, repeated; none for reasons checked before 0.6.3, which recorded no cause; when 5% of
-   the answers did not parse, the schema lesson), then one line per
-   mistake, the newest first, at most 8 in all. A line is built only from fixed facts: the
+5. **Lessons** (`lessons.draw_lessons`, `lesson_from`): first the code checks' fixed lessons, in
+   one order: those the run calls for (when 15% of the firms had a reason dropped, one for each
+   cause the check recorded: too short, not on the site, repeated; none for reasons checked
+   before 0.6.3, which recorded no cause; when 5% of the answers did not parse, the schema
+   lesson), and those of the set in use (`lessons.merge_check_lessons`). A check lesson that
+   works makes its problem stop showing, so a run no longer calls for it, and a set drawn
+   without it could replace it on a tie; it leaves when a person turns the set off. Then one
+   line per mistake, the newest first, at most 8 in all. A line is built only from fixed facts: the
    kind of firm from the profile, the model's verb, score, size and fit, and what the reference
    found; never a name, a quote or a reason, so neither a website nor a model writes into the
    prompt. Lessons come only from firms with an even CRC-32 of their key

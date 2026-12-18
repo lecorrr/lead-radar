@@ -397,7 +397,9 @@ Lessons: set 2 is in use now (on 7 firms its lessons were not drawn from: 2 mist
    check, a fixed lesson for each way their quotes failed: a quote under 4 words (quote a
    sentence of 4 to 30 words that shows the reason, or leave the reason out), a quote not on the
    site (copy it exactly), or the quote of an earlier reason again. When 5% of the model's
-   answers did not parse, a lesson about the schema.
+   answers did not parse, a lesson about the schema. Once in use, these check lessons stay in
+   every new set: when one works, the problem it is about stops showing in the runs, and a set
+   drawn without it could replace the set with it on a tie in the test below.
 5. **Lessons.** Each mistake becomes one line for the model's prompt, written by code from fixed
    facts: the kind of firm, what the model decided (score, size, fit), and what the reference
    found. Nothing from a website or from a model's text reaches the prompt this way. At most 8,
@@ -416,8 +418,8 @@ docker compose exec lead-radar lead-radar lessons
 ```
 
 lists the lesson sets, newest first, with their tests and where each lesson came from.
-`lessons off` stops the set in use; those lessons are not used again, and the model goes without
-lessons until a new set passes its test. `learn` runs the step by hand for the latest run
+`lessons off` stops the set in use, its check lessons with it; that set is not tried again, and
+the model goes without lessons until a new set passes its test. `learn` runs the step by hand for the latest run
 (`--run` for another, `--reviews 0` to skip the reviewer).
 
 | Setting in `.env` | Default | |

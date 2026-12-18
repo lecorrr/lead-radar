@@ -16,6 +16,7 @@ from lead_radar.contracts import (
     Dossier,
     Label,
     LearnRequest,
+    Lesson,
     Lessons,
     ModelError,
     ModelReply,
@@ -27,7 +28,7 @@ from lead_radar.contracts import (
 from lead_radar.evaluation import load_cases
 from lead_radar.learning import Learner
 from lead_radar.learning_store import LearningStore
-from lead_radar.lessons import SHORT_QUOTE_LESSON, is_lesson_firm
+from lead_radar.lessons import QUOTE_LESSON, SHORT_QUOTE_LESSON, is_lesson_firm
 from lead_radar.llm import BaselineModel
 from lead_radar.service import UnknownProfileError
 from lead_radar.store import SqliteStore
@@ -241,6 +242,42 @@ async def test_reasons_dropped_for_short_quotes_teach_the_lesson_about_short_quo
     assert report.lesson_status == "active"
     assert drawn.test is not None
     assert drawn.test.mistakes_new < drawn.test.mistakes_in_use
+
+
+def put_in_use(store: SqliteStore, *texts: str) -> None:
+    """A set of check lessons in use, as an earlier learning step left it."""
+    lessons = [Lesson(text, "check") for text in texts]
+    LearningStore(store).save_lesson_set(
+        PROFILE, "n8n-0", lessons, status="active", test=None, now=Clock()()
+    )
+
+
+async def test_a_new_set_keeps_the_check_lessons_of_the_set_in_use(
+    profiles: dict[str, Profile], run: SqliteStore
+) -> None:
+    # the lesson about short quotes works: this run dropped no reason, so the run alone calls
+    # for no check lesson, and the reviewer finds a mistake to draw a lesson from
+    put_in_use(run, SHORT_QUOTE_LESSON)
+    report = await learner(profiles, run, reviewer=Reviewer(ACCOUNTANT)).learn(learn())
+    assert report.dropped_quotes == 0
+    assert report.lesson_status == "active"
+    in_use = LearningStore(run).active_set(PROFILE)
+    assert in_use is not None
+    assert [(lesson.source, lesson.key) for lesson in in_use.lessons] == [
+        ("check", None),
+        ("review", "buh-servis.kiev.ua"),
+    ]
+    assert in_use.lessons[0].text == SHORT_QUOTE_LESSON
+
+
+async def test_a_run_that_calls_for_nothing_new_leaves_the_set_in_use(
+    profiles: dict[str, Profile], run: SqliteStore
+) -> None:
+    put_in_use(run, SHORT_QUOTE_LESSON, QUOTE_LESSON)
+    report = await learner(profiles, run, reviewer=Reviewer()).learn(learn())
+    assert (report.lesson_set, report.test_cost_usd) == (None, 0.0)
+    [in_use] = LearningStore(run).lesson_sets(PROFILE)
+    assert [lesson.text for lesson in in_use.lessons] == [SHORT_QUOTE_LESSON, QUOTE_LESSON]
 
 
 async def test_reasons_dropped_before_their_cause_was_recorded_get_no_quote_lesson(

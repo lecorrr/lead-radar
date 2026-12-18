@@ -64,6 +64,8 @@ ANSWER_LESSON = (
     "Answers, for every firm: some answers did not follow the schema. Answer with one JSON "
     "object, every field as the schema says."
 )
+# The check lessons in the order a set lists them.
+CHECK_LESSONS = (SHORT_QUOTE_LESSON, QUOTE_LESSON, REPEATED_QUOTE_LESSON, ANSWER_LESSON)
 
 ReferenceSource = Literal["person", "outcome", "review"]
 
@@ -217,6 +219,17 @@ def check_lessons(
     if answers and invalid / answers >= INVALID_SHARE:
         lessons.append(Lesson(ANSWER_LESSON, "check"))
     return lessons
+
+
+def merge_check_lessons(found: Sequence[Lesson], in_use: Sequence[Lesson]) -> list[Lesson]:
+    """The check lessons a run calls for and those of the set in use, in the order of
+    CHECK_LESSONS. A check lesson stays once it is in use: when it works, the problem it is
+    about stops showing in the runs, and a set drawn without it could replace the set with it
+    on a tie. It leaves when a person turns the set off. Other lessons of the set in use are
+    left out: one from a mistake is drawn again from its reference, and a check lesson in the
+    wording of an earlier version comes back, in today's wording, if its problem does."""
+    texts = {lesson.text for lesson in (*found, *in_use)}
+    return [Lesson(text, "check") for text in CHECK_LESSONS if text in texts]
 
 
 def lesson_from(mistake: Mistake) -> Lesson:

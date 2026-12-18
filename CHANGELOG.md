@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.4 (2026-12-18)
+
+Set 3, with the lesson about short quotes, went into use after the live run n8n-53, and the next
+run had a reason dropped in 3 firms instead of 5. A new set was drawn from the latest run alone,
+so a check lesson that works stops being called for: the next set, drawn for a reviewer's
+mistake, would leave it out, and would replace the set with it on a tie in the test.
+
+- A new set keeps the check lessons of the set in use, beside those the run calls for, in one
+  order (`lessons.merge_check_lessons`). They leave when a person turns the set off. A test of a
+  new set now measures what is new in it.
+- A check lesson in the wording of 0.6.0 to 0.6.2 is not kept; if its problem comes back, so
+  does the lesson, in the current wording.
+
 ## 0.6.3 (2026-12-18)
 
 `lead-radar quotes` on the three live runs: 26 of 30 dropped reasons had a quote under 4 words,
