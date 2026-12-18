@@ -499,12 +499,16 @@ The prompt asks for the opener in the website's main language when the profile h
 it (Ukrainian, Russian, English), and in English otherwise; it says nothing of the reasons, and
 in the live runs some came out in English on Ukrainian sites ("Handling business disputes and
 collecting debt"). A reason should be in the opener's language, since it sits beside its quote
-and the opener in Airtable. The code counts the reasons that are not: in English under an opener
-in Ukrainian or Russian, in Cyrillic under one in English. A reason counts as English when most
-of its letters are Latin and it has at least two lowercase words of three letters or more, so a
-Ukrainian reason that names tools (CRM, 1C, Telegram) does not. The letters tell the alphabet,
-not Ukrainian from Russian. Such a reason is kept, as its quote is on the site; the firm gets a
-note, and the learning note counts the firms.
+and the opener in Airtable. The code counts the reasons that are not: in English or Russian under
+a Ukrainian opener, in English or Ukrainian under a Russian one, in Cyrillic under one in
+English. A reason counts as English when most of its letters are Latin and it has at least two
+lowercase words of three letters or more, so a Ukrainian reason that names tools (CRM, 1C,
+Telegram) does not. A Cyrillic reason is Ukrainian or Russian when it has letters (і, ї, є, ґ or
+ы, э, ъ, ё) or small words ("і", "та", "що" or "и", "что", "или") that only that language has,
+and none that only the other has; one with neither, or with both, is not counted under a Cyrillic
+opener. Airtable on 18 December had two Russian reasons beside Ukrainian openers ("Подготовка и
+обработка…", "Сортировка и маршрутизация…"). Such a reason is kept, as its quote is on the site;
+the firm gets a note, and the learning note counts the firms.
 
 ## Data and the rules it keeps
 

@@ -37,7 +37,7 @@ The service is one flat package, `src/lead_radar/`, about 4,000 statements.
 | `qualify.py` | **Logic.** Website address checks, the prompt (versioned) and its JSON schema, which parts of each answer survive (pitch, opener; quotes through `quotes.py`), each answer's score, the decision from all of them and the grade margin | contracts, signals, quotes |
 | `quotes.py` | **Logic.** The quote check: a reason stays when its quote is on a page the model saw, as written or by its letters alone; why each dropped reason was dropped; the kept quote in the site's wording and a link to it | contracts, signals |
 | `quote_causes.py` | **Logic.** Why a quote is not on the pages: the closest text and a likely cause | contracts, letters, quotes, signals |
-| `letters.py` | **Logic.** The letters of a text: Latin or Cyrillic, and the letters only Ukrainian or only Russian use; the alphabet of a reason | |
+| `letters.py` | **Logic.** The letters of a text: Latin or Cyrillic, and the letters only Ukrainian or only Russian use; the language of a reason, from those letters and the small words only one of the two has | |
 | `osm.py` | **Logic.** An area from its boundary ways (joined end to end into rings), inside or not (even-odd over all rings), map objects to candidates | contracts |
 | `osm_extract.py` | The map file: download with the .md5 check, weekly refresh, the old copy kept when a refresh fails; five filtered pyosmium passes; one search at a time, with saved scans | contracts, osm, httpx, osmium |
 | `website.py` | Reading a site: robots.txt, public-address check before every request, redirects, size and time limits; the saved-sites stand-in | contracts, signals, httpx |
@@ -147,12 +147,12 @@ FastAPI, pyosmium), and the adapters (`website`, `llm`, `store`, `learning_store
    before 0.6.3 keep only the count). A kept quote is stored as the site words it, and with a link
    that opens the page at it (a text fragment, `#:~:text=`). A kept reason not in the opener's
    language (`qualify.opener_language`) is counted (`qualify.in_other_language`, by
-   `letters.alphabet_of`): English under a Ukrainian or Russian opener, Cyrillic under an English
-   one. The pitch must be one the profile offers. An opener with a link, an email, a phone number, a
-   price or more than 400 characters is replaced with the profile's stock text in the site's
-   language. Each of these is a flag. The profile's stock texts (`opener_fallback`: uk, ru, en) are
-   also the languages the prompt lets an opener use, and the order sites are asked in; a site in
-   another language gets an English opener.
+   `letters.language_of`): English or Russian under a Ukrainian opener, English or Ukrainian under a
+   Russian one, Cyrillic under an English one. The pitch must be one the profile offers. An opener
+   with a link, an email, a phone number, a price or more than 400 characters is replaced with the
+   profile's stock text in the site's language. Each of these is a flag. The profile's stock texts
+   (`opener_fallback`: uk, ru, en) are also the languages the prompt lets an opener use, and the
+   order sites are asked in; a site in another language gets an English opener.
 6. **Decision** (`qualify.combine`, code, not the model): each answer's score = the model's
    fit + the profile's adjustment for the firm's size − a penalty when there is no way to
    contact it. The careers page and the client portal are in the model's prompt, so the score

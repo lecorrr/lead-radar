@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.7 (2026-12-18)
+
+Airtable after 0.6.6 had no English reason beside a Ukrainian opener (those in English were beside
+English openers, on sites whose home page is in English), but two Russian ones: "Подготовка и
+обработка…" for mlc.org.ua and "Сортировка и маршрутизация…" for nlf.com.ua. 0.6.6 told Latin from
+Cyrillic only.
+
+- A Cyrillic reason is Ukrainian or Russian when it has letters or small words that only that
+  language has ("і", "та", "що"; "и", "что", "или") and none that only the other has
+  (`letters.language_of`); otherwise its language is not known and it is not counted under a
+  Cyrillic opener. A Russian reason under a Ukrainian opener, and a Ukrainian one under a Russian
+  opener, now count as not in the opener's language, with the same note, count and lesson.
+- The baseline test checks the language of the rules' reasons, not only their alphabet.
+
 ## 0.6.6 (2026-12-18)
 
 The prompt sets the opener's language and says nothing of the reasons', and in the live runs some

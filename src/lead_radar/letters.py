@@ -1,5 +1,6 @@
 """The letters a text is written in, which is how lead-radar tells languages apart: Latin from
-Cyrillic, and Ukrainian from Russian by the letters only one of them uses. Pure."""
+Cyrillic, and Ukrainian from Russian by the letters only one of them uses. A short text such as a
+reason may have none of those letters, so for one its small words count too. Pure."""
 
 from __future__ import annotations
 
@@ -9,6 +10,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 Alphabet = Literal["English", "Cyrillic"]
+# "Cyrillic" when a text shows no sign of which Cyrillic language it is in, or signs of both
+TextLanguage = Literal["English", "Ukrainian", "Russian", "Cyrillic"]
 
 # Latin words in a reason that make it English rather than a list of tools: lowercase, of three
 # letters or more ("the", "documents"), where tools are names or capitals (CRM, 1C, Telegram).
@@ -17,6 +20,15 @@ MIN_ENGLISH_WORDS = 2
 _UKRAINIAN_ONLY = frozenset("іїєґ")
 _RUSSIAN_ONLY = frozenset("ыэъё")
 _ENGLISH_WORD = re.compile(r"\b[a-z]{3,}\b")
+_WORD = re.compile(r"[^\W\d_]+")
+# Small words only one of the two languages has: "и" where Ukrainian says "і" or "та", "что"
+# where it says "що". Each is common in a reason, so a few words are enough to tell.
+_UKRAINIAN_WORDS = frozenset(
+    {"і", "й", "та", "що", "або", "як", "від", "також", "який", "яка", "яке", "які", "це", "з"}
+)
+_RUSSIAN_WORDS = frozenset(
+    {"и", "что", "или", "это", "как", "от", "также", "который", "которая", "которые", "с", "к"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,3 +85,19 @@ def alphabet_of(text: str) -> Alphabet | None:
     if letters.latin > letters.cyrillic and len(_ENGLISH_WORD.findall(text)) >= MIN_ENGLISH_WORDS:
         return "English"
     return None
+
+
+def language_of(text: str) -> TextLanguage | None:
+    """The language of a short text such as a reason: English as `alphabet_of` tells it; for a
+    Cyrillic one, Ukrainian or Russian when it has letters or small words only that language
+    has and none only the other has, else "Cyrillic"; None when the letters do not tell."""
+    alphabet = alphabet_of(text)
+    if alphabet != "Cyrillic":
+        return alphabet
+    letters = Letters.of(text)
+    words = set(_WORD.findall(text.casefold()))
+    ukrainian = letters.ukrainian > 0 or not words.isdisjoint(_UKRAINIAN_WORDS)
+    russian = letters.russian > 0 or not words.isdisjoint(_RUSSIAN_WORDS)
+    if ukrainian != russian:
+        return "Ukrainian" if ukrainian else "Russian"
+    return "Cyrillic"

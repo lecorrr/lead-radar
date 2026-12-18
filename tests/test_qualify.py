@@ -30,6 +30,7 @@ from lead_radar.qualify import (
     combine,
     contact_email,
     grade_for,
+    in_other_language,
     is_reachable,
     judge_answer,
     keep_grade,
@@ -324,8 +325,11 @@ def test_the_opener_is_in_the_sites_language_when_the_profile_has_one(
         pytest.param("uk", "Documents are typed in by hand", 1, id="English, Ukrainian opener"),
         pytest.param("uk", "Документи вносять у BAS вручну", 0, id="Ukrainian"),
         pytest.param("uk", "Облік у BAS, CRM, Telegram", 0, id="tools named in Latin letters"),
-        # the letters tell the alphabet, not Ukrainian from Russian
-        pytest.param("ru", "Документи вносять у BAS вручну", 0, id="Ukrainian, Russian opener"),
+        pytest.param("uk", "Подготовка и обработка документов", 1, id="Russian, Ukrainian opener"),
+        pytest.param("ru", "Документи вносять у BAS вручну і перевіряють", 1, id="Ukrainian, ru"),
+        pytest.param("ru", "Документы вносят в BAS вручную", 0, id="Russian, Russian opener"),
+        # Cyrillic without a sign of which language is not counted under either
+        pytest.param("ru", "Документи вносять у BAS вручну", 0, id="not known, Russian opener"),
         pytest.param("en", "Документи вносять у BAS вручну", 1, id="Cyrillic, English opener"),
         pytest.param("de", "Документи вносять у BAS вручну", 1, id="a German site's opener"),
         pytest.param("de", "Documents are typed in by hand", 0, id="English, English opener"),
@@ -340,6 +344,20 @@ def test_a_reason_not_in_the_openers_language_is_kept_and_counted(
     )
     assert [pain.text for pain in judged.pains] == [reason]
     assert judged.other_language == counted
+
+
+@pytest.mark.parametrize(
+    ("reason", "counted"),
+    [
+        ("Documents are typed in by hand", 1),
+        ("Подготовка и обработка документов", 0),
+        ("Підготовка та обробка документів", 0),
+    ],
+)
+def test_under_another_cyrillic_opener_only_english_is_counted(reason: str, counted: int) -> None:
+    # the letters do not tell Bulgarian from Russian or Ukrainian
+    pain = Pain(text=reason, evidence="вносять їх у BAS вручну", page_url="https://f.ua/")
+    assert in_other_language([pain], opener="bg") == counted
 
 
 def test_a_dropped_reason_is_not_counted_for_its_language(profile: Profile) -> None:

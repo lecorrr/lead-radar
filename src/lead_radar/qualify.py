@@ -32,7 +32,7 @@ from lead_radar.contracts import (
     Status,
     Unbacked,
 )
-from lead_radar.letters import Alphabet, alphabet_of
+from lead_radar.letters import TextLanguage, language_of
 from lead_radar.quotes import ground_pains
 from lead_radar.signals import collapse, is_generic_mailbox
 
@@ -322,11 +322,22 @@ def opener_language(language: str, profile: Profile) -> str:
 
 
 def in_other_language(pains: Sequence[Pain], *, opener: str) -> int:
-    """How many reasons are not written in the opener's language: in English when the opener is
-    in a Cyrillic language, in Cyrillic when it is not. The letters tell the alphabet only, so a
-    Russian reason under a Ukrainian opener is not counted."""
-    unwanted: Alphabet = "English" if opener in _CYRILLIC_LANGUAGES else "Cyrillic"
-    return sum(1 for pain in pains if alphabet_of(pain.text) == unwanted)
+    """How many reasons are not written in the opener's language: in English or Russian under
+    a Ukrainian opener, in English or Ukrainian under a Russian one, in English under one in
+    another Cyrillic language, and in Cyrillic under any other. A Cyrillic reason that shows no
+    sign of which language it is in is counted only under an opener in a Latin alphabet."""
+    unwanted = _unwanted_under(opener)
+    return sum(1 for pain in pains if language_of(pain.text) in unwanted)
+
+
+def _unwanted_under(opener: str) -> frozenset[TextLanguage]:
+    if opener == "uk":
+        return frozenset({"English", "Russian"})
+    if opener == "ru":
+        return frozenset({"English", "Ukrainian"})
+    if opener in _CYRILLIC_LANGUAGES:
+        return frozenset({"English"})  # the letters do not tell Bulgarian from Russian
+    return frozenset({"Ukrainian", "Russian", "Cyrillic"})
 
 
 def _opener_problem(text: str) -> str | None:
