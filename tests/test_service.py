@@ -38,7 +38,7 @@ GOOD_ANSWER = {
     "size": "medium",
     "pains": [
         {
-            "pain": "documents typed in by hand",
+            "pain": "документи вносять у BAS вручну",
             "evidence": "наші бухгалтери вносять їх у BAS вручну",
         }
     ],
@@ -89,6 +89,9 @@ def request(
     return QualifyRequest.model_validate(
         {"profile": profile, "run_id": run_id, "candidates": [c.model_dump() for c in candidates]}  # type: ignore[attr-defined]
     )
+
+
+GOOD_PAIN = GOOD_ANSWER["pains"][0]  # type: ignore[index]
 
 
 def answer(**overrides: object) -> str:
@@ -764,6 +767,30 @@ async def test_a_decision_keeps_the_fit_and_the_reasons_dropped_in_all_answers(
     # a result stored before 0.6.3 kept only the count
     older = LeadResult.model_validate_json(stored.model_dump_json(exclude={"unbacked_by"}))
     assert (older.unbacked, older.unbacked_by) == (4, None)
+
+
+async def test_reasons_not_in_the_openers_language_are_kept_counted_and_flagged(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    english = {"pain": "Documents are typed in by hand", "evidence": GOOD_PAIN["evidence"]}
+    model = ScriptedModel(answer(pains=[english]), answer(), answer(pains=[english]))
+    qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
+    (result,) = (await qualifier.qualify(request(make_candidate()))).results
+    # kept, as its quote is on the site; counted in every answer; flagged for the one shown
+    assert (result.status, [pain.text for pain in result.pains]) == (
+        "qualified",
+        [english["pain"]],
+    )
+    assert result.reasons_in_other_language == 2
+    assert "1 reason(s) not in the opener's language" in result.flags
+    stored = store.check("run-1", "automation-agency", result.key)
+    assert stored is not None
+    assert stored.reasons_in_other_language == 2
+    # a result stored before 0.6.6 was not checked for it
+    older = LeadResult.model_validate_json(
+        stored.model_dump_json(exclude={"reasons_in_other_language"})
+    )
+    assert older.reasons_in_other_language is None
 
 
 def test_the_reasons_dropped_by_why_must_add_up_to_their_count() -> None:

@@ -29,7 +29,12 @@ from lead_radar.contracts import (
     Profile,
     describe_error,
 )
-from lead_radar.qualify import build_answer_schema, build_messages, prompt_version
+from lead_radar.qualify import (
+    build_answer_schema,
+    build_messages,
+    opener_language,
+    prompt_version,
+)
 
 # USD per million tokens (input, output), standard tier, checked on 2026-12-17 against
 # https://developers.openai.com/api/docs/pricing. A model that is not listed gets no cost.
@@ -198,6 +203,13 @@ _SENTENCE_END = re.compile(r"\n+|(?<=[.!?\u2026])\s+")  # a sentence end, or a b
 # make a firm a likelier buyer. The score adds nothing for them again (see qualify.score_firm).
 _CAREERS_PAGE_WEIGHT = 10
 _NO_CLIENT_PORTAL_WEIGHT = 5
+# The rules' one reason, in the opener's language: the reasons follow the opener's language,
+# which the code checks.
+_BASELINE_REASONS = {
+    "uk": "на сайті описано цю роботу",
+    "ru": "на сайте описана эта работа",
+    "en": "the site describes this work",
+}
 _SOLO_PHRASES = (
     "приватний нотаріус", "приватна нотаріальна", "фізична особа-підприємець",
     "самозайнят", "працюю самостійно", "sole practitioner", "solo practice",
@@ -230,21 +242,18 @@ class BaselineModel:
         excluded = any(word.casefold() in lowered for word in profile.exclude_keywords)
         hits = len(evidence)
         language = dossier.signals.language or "en"
+        opener = opener_language(language, profile)
+        reason = _BASELINE_REASONS.get(opener, _BASELINE_REASONS["en"])
         answer = {
             "firm_type": dossier.category_label,
             "fits_profile": not excluded,
             "fit_score": 15 if excluded else min(100, 45 + 12 * hits + _signal_weight(dossier)),
             "size": "solo" if any(phrase in lowered for phrase in _SOLO_PHRASES) else "unknown",
-            "pains": [
-                {"pain": "the site describes this work", "evidence": sentence}
-                for sentence in evidence
-            ]
+            "pains": [{"pain": reason, "evidence": sentence} for sentence in evidence]
             if pitch is not None
             else [],
             "pitch": pitch.id if pitch is not None else "none",
-            "opener": profile.opener_fallback.get(language, profile.opener_fallback["en"]).format(
-                name=dossier.candidate.name
-            ),
+            "opener": profile.opener_fallback[opener].format(name=dossier.candidate.name),
             "language": language if re.fullmatch(r"[a-z]{2}", language) else "en",
         }
         return ModelReply(

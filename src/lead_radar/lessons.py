@@ -42,6 +42,7 @@ NOT_LEAD_STAGES = frozenset({"Not a fit"})
 # A run's share of firms with a dropped reason, and of answers that did not parse, from which
 # the matching check lesson is shown.
 QUOTE_SHARE = 0.15
+LANGUAGE_SHARE = 0.15  # firms with a reason not in the opener's language
 INVALID_SHARE = 0.05
 # The check lessons are rules for every answer, while the heading the prompt puts over all lessons
 # says that a lesson is about the firm it describes; so each says it is for every firm.
@@ -60,12 +61,22 @@ REPEATED_QUOTE_LESSON = (
     "Quotes, for every firm: reasons were dropped because their evidence repeated the evidence "
     "of an earlier reason. Give each reason its own quote; if a reason has none, leave it out."
 )
+LANGUAGE_LESSON = (
+    "Reasons, for every firm: some reasons were not written in the language of the opener. Write "
+    "each reason in the language you write the opener in."
+)
 ANSWER_LESSON = (
     "Answers, for every firm: some answers did not follow the schema. Answer with one JSON "
     "object, every field as the schema says."
 )
 # The check lessons in the order a set lists them.
-CHECK_LESSONS = (SHORT_QUOTE_LESSON, QUOTE_LESSON, REPEATED_QUOTE_LESSON, ANSWER_LESSON)
+CHECK_LESSONS = (
+    SHORT_QUOTE_LESSON,
+    QUOTE_LESSON,
+    REPEATED_QUOTE_LESSON,
+    LANGUAGE_LESSON,
+    ANSWER_LESSON,
+)
 
 ReferenceSource = Literal["person", "outcome", "review"]
 
@@ -201,10 +212,17 @@ def mistakes(pairs: Iterable[tuple[LeadResult, Reference]]) -> list[Mistake]:
 
 
 def check_lessons(
-    *, firms: int, dropped_firms: int, dropped: Unbacked, answers: int, invalid: int
+    *,
+    firms: int,
+    dropped_firms: int,
+    dropped: Unbacked,
+    answers: int,
+    invalid: int,
+    other_language_firms: int | None,
 ) -> list[Lesson]:
     """The lessons from the code's own checks of a run: `dropped_firms` of its `firms` had a
-    reason dropped (`dropped` are those reasons, by why), and `invalid` of its `answers` did not
+    reason dropped (`dropped` are those reasons, by why), `other_language_firms` had a reason
+    not in the opener's language (None when not checked), and `invalid` of its `answers` did not
     parse. Each way the quotes failed gets its own lesson: telling the model to copy exactly
     does nothing for a quote that was copied exactly and is too short."""
     lessons: list[Lesson] = []
@@ -216,6 +234,8 @@ def check_lessons(
         ):
             if count:
                 lessons.append(Lesson(text, "check"))
+    if firms and other_language_firms and other_language_firms / firms >= LANGUAGE_SHARE:
+        lessons.append(Lesson(LANGUAGE_LESSON, "check"))
     if answers and invalid / answers >= INVALID_SHARE:
         lessons.append(Lesson(ANSWER_LESSON, "check"))
     return lessons
@@ -299,12 +319,14 @@ def count_test_mistakes(
     pairs: Iterable[tuple[LeadResult, Reference]], *, unparsed: Collection[str]
 ) -> int:
     """Mistakes in a test, one for each of these a firm has: a decision against the reference, a
-    reason the quote check dropped, an answer that did not parse (`unparsed` are those firms'
-    keys), and no decision at all, as when no answer parsed. Answers that break the schema
-    count, so a lesson that makes the model break it cannot pass its test by doing so."""
+    reason the quote check dropped, a reason not in the opener's language, an answer that did
+    not parse (`unparsed` are those firms' keys), and no decision at all, as when no answer
+    parsed. Answers that break the schema count, so a lesson that makes the model break it
+    cannot pass its test by doing so."""
     return sum(
         int(bool(is_mistake(decision, reference)))
         + int(decision.unbacked > 0)
+        + int(bool(decision.reasons_in_other_language))
         + int(decision.key in unparsed)
         + int(decision.status == "skipped")
         for decision, reference in pairs
@@ -360,17 +382,24 @@ def learning_note(report: LearnReport) -> str:
         )
     else:
         lines.append("No firm of this run has a reference to compare with yet.")
-    if report.dropped_quotes or report.invalid_answers:
-        why = describe_unbacked(report.dropped_reasons)
-        if report.dropped_unrecorded:
-            why.append(f"{report.dropped_unrecorded} checked before 0.6.3, why not recorded")
-        causes = f" ({html.escape(', '.join(why))})" if why else ""
-        lines.append(
-            f"Code checks: {report.dropped_quotes} firm(s) with a reason dropped{causes}, "
-            f"{report.invalid_answers} answer(s) that did not parse."
-        )
+    if report.dropped_quotes or report.invalid_answers or report.other_language_firms:
+        lines.append(_checks_line(report))
     lines.append(_lessons_line(report))
     return "\n".join(lines)
+
+
+def _checks_line(report: LearnReport) -> str:
+    why = describe_unbacked(report.dropped_reasons)
+    if report.dropped_unrecorded:
+        why.append(f"{report.dropped_unrecorded} checked before 0.6.3, why not recorded")
+    causes = f" ({html.escape(', '.join(why))})" if why else ""
+    parts = [f"{report.dropped_quotes} firm(s) with a reason dropped{causes}"]
+    if report.other_language_firms is not None:
+        parts.append(
+            f"{report.other_language_firms} firm(s) with a reason not in the opener's language"
+        )
+    parts.append(f"{report.invalid_answers} answer(s) that did not parse")
+    return f"Code checks: {', '.join(parts)}."
 
 
 def _lessons_line(report: LearnReport) -> str:

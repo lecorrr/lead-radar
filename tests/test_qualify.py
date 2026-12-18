@@ -34,6 +34,7 @@ from lead_radar.qualify import (
     judge_answer,
     keep_grade,
     missing_required_signal,
+    opener_language,
     parse_answer,
     parse_website,
     prompt_version,
@@ -306,6 +307,45 @@ def test_a_judged_answer_keeps_the_backed_reasons_and_counts_the_rest(profile: P
     judged = judge_answer(assessment(pains=pains), texts=(PAGE,), reachable=True, profile=profile)
     assert [pain.text for pain in judged.pains] == ["manual entry"]
     assert judged.unbacked == Unbacked(not_on_site=1)
+
+
+@pytest.mark.parametrize(
+    ("language", "opener"), [("uk", "uk"), ("ru", "ru"), ("en", "en"), ("de", "en")]
+)
+def test_the_opener_is_in_the_sites_language_when_the_profile_has_one(
+    profile: Profile, language: str, opener: str
+) -> None:
+    assert opener_language(language, profile) == opener
+
+
+@pytest.mark.parametrize(
+    ("language", "reason", "counted"),
+    [
+        pytest.param("uk", "Documents are typed in by hand", 1, id="English, Ukrainian opener"),
+        pytest.param("uk", "Документи вносять у BAS вручну", 0, id="Ukrainian"),
+        pytest.param("uk", "Облік у BAS, CRM, Telegram", 0, id="tools named in Latin letters"),
+        # the letters tell the alphabet, not Ukrainian from Russian
+        pytest.param("ru", "Документи вносять у BAS вручну", 0, id="Ukrainian, Russian opener"),
+        pytest.param("en", "Документи вносять у BAS вручну", 1, id="Cyrillic, English opener"),
+        pytest.param("de", "Документи вносять у BAS вручну", 1, id="a German site's opener"),
+        pytest.param("de", "Documents are typed in by hand", 0, id="English, English opener"),
+    ],
+)
+def test_a_reason_not_in_the_openers_language_is_kept_and_counted(
+    profile: Profile, language: str, reason: str, counted: int
+) -> None:
+    pains = [{"pain": reason, "evidence": "вносять їх у BAS вручну"}]
+    judged = judge_answer(
+        assessment(pains=pains, language=language), texts=(PAGE,), reachable=True, profile=profile
+    )
+    assert [pain.text for pain in judged.pains] == [reason]
+    assert judged.other_language == counted
+
+
+def test_a_dropped_reason_is_not_counted_for_its_language(profile: Profile) -> None:
+    pains = [{"pain": "Slow replies to clients", "evidence": "відповідаємо протягом трьох днів"}]
+    judged = judge_answer(assessment(pains=pains), texts=(PAGE,), reachable=True, profile=profile)
+    assert (judged.unbacked, judged.other_language) == (Unbacked(not_on_site=1), 0)
 
 
 def judged(score: int, *, holds: bool = True, why: str = "Document intake: manual entry") -> Judged:

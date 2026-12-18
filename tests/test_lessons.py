@@ -17,6 +17,7 @@ from lead_radar.contracts import (
 )
 from lead_radar.lessons import (
     ANSWER_LESSON,
+    LANGUAGE_LESSON,
     LESSON_LIMIT,
     MIN_TEST_FIRMS,
     QUOTE_LESSON,
@@ -209,13 +210,44 @@ def test_the_code_checks_add_a_lesson_for_each_way_quotes_failed_past_a_share(
 ) -> None:
     dropped_firms, dropped, invalid = counts
     lessons = check_lessons(
-        firms=20, dropped_firms=dropped_firms, dropped=dropped, answers=60, invalid=invalid
+        firms=20,
+        dropped_firms=dropped_firms,
+        dropped=dropped,
+        answers=60,
+        invalid=invalid,
+        other_language_firms=0,
+    )
+    assert [lesson.text for lesson in lessons] == expected
+
+
+@pytest.mark.parametrize(
+    ("other_language_firms", "expected"),
+    [
+        pytest.param(3, [LANGUAGE_LESSON], id="15% of the firms"),
+        pytest.param(2, [], id="10%"),
+        # results stored before 0.6.6 were not checked for it
+        pytest.param(None, [], id="not checked"),
+    ],
+)
+def test_reasons_not_in_the_openers_language_past_a_share_add_a_lesson(
+    other_language_firms: int | None, expected: list[str]
+) -> None:
+    lessons = check_lessons(
+        firms=20,
+        dropped_firms=0,
+        dropped=Unbacked(),
+        answers=60,
+        invalid=0,
+        other_language_firms=other_language_firms,
     )
     assert [lesson.text for lesson in lessons] == expected
 
 
 def test_no_firms_no_check_lessons() -> None:
-    assert check_lessons(firms=0, dropped_firms=0, dropped=Unbacked(), answers=0, invalid=0) == []
+    nothing = check_lessons(
+        firms=0, dropped_firms=0, dropped=Unbacked(), answers=0, invalid=0, other_language_firms=0
+    )
+    assert nothing == []
 
 
 # the lesson about quotes not on the site as 0.6.0 to 0.6.2 wrote it
@@ -243,9 +275,21 @@ OLDER_QUOTE_LESSON = (
             id="once each",
         ),
         pytest.param(
-            [ANSWER_LESSON, REPEATED_QUOTE_LESSON, QUOTE_LESSON, SHORT_QUOTE_LESSON],
+            [
+                ANSWER_LESSON,
+                LANGUAGE_LESSON,
+                REPEATED_QUOTE_LESSON,
+                QUOTE_LESSON,
+                SHORT_QUOTE_LESSON,
+            ],
             [],
-            [SHORT_QUOTE_LESSON, QUOTE_LESSON, REPEATED_QUOTE_LESSON, ANSWER_LESSON],
+            [
+                SHORT_QUOTE_LESSON,
+                QUOTE_LESSON,
+                REPEATED_QUOTE_LESSON,
+                LANGUAGE_LESSON,
+                ANSWER_LESSON,
+            ],
             id="in one order",
         ),
         pytest.param([], [OLDER_QUOTE_LESSON], [], id="not in an older wording"),
@@ -270,7 +314,12 @@ def test_a_lesson_from_a_mistake_is_drawn_again_not_kept() -> None:
 def test_lessons_come_from_the_lesson_half_once_each_up_to_the_limit() -> None:
     found = [Mistake(decision(key), ref(key, size="solo")) for key in (*TEST_KEYS, *LESSON_KEYS)]
     checks = check_lessons(
-        firms=10, dropped_firms=5, dropped=Unbacked(not_on_site=5), answers=10, invalid=0
+        firms=10,
+        dropped_firms=5,
+        dropped=Unbacked(not_on_site=5),
+        answers=10,
+        invalid=0,
+        other_language_firms=0,
     )
     drawn = draw_lessons(found, checks=checks)
     # the three lesson firms make the same text, so one lesson stands for them
@@ -296,7 +345,19 @@ def test_lessons_come_from_the_lesson_half_once_each_up_to_the_limit() -> None:
         pytest.param(
             decision(status="skipped"), ref(), {"a.ua"}, 2, id="no decision, as no answer parsed"
         ),
-        pytest.param(decision(unbacked=2), ref(), {"a.ua"}, 3, id="each way once"),
+        pytest.param(
+            decision(reasons_in_other_language=1), ref(lead=True), set(), 1, id="another language"
+        ),
+        pytest.param(
+            decision(reasons_in_other_language=None), ref(lead=True), set(), 0, id="not checked"
+        ),
+        pytest.param(
+            decision(unbacked=2, reasons_in_other_language=2),
+            ref(),
+            {"a.ua"},
+            4,
+            id="each way once",
+        ),
     ],
 )
 def test_a_test_counts_each_way_a_firm_went_wrong(
@@ -365,6 +426,22 @@ def test_the_note_says_what_was_reviewed_compared_and_learned() -> None:
         "Lessons: set 3 is in use now (on 6 firms its lessons were not drawn from: 1 mistake(s), "
         "2 with the lessons in use, $0.01).",
     ]
+
+
+def test_the_note_counts_the_firms_with_a_reason_not_in_the_openers_language() -> None:
+    checked = learning_note(report(other_language_firms=3)).splitlines()
+    assert checked[4] == (
+        "Code checks: 2 firm(s) with a reason dropped (3 quote(s) under 4 words, 1 quote(s) not "
+        "on the site), 3 firm(s) with a reason not in the opener's language, 0 answer(s) that "
+        "did not parse."
+    )
+    none_found = learning_note(report(other_language_firms=0)).splitlines()[4]
+    assert ", 0 firm(s) with a reason not in the opener's language, " in none_found
+    alone = report(dropped_quotes=0, dropped_reasons={}, other_language_firms=1)
+    assert learning_note(alone).splitlines()[4] == (
+        "Code checks: 0 firm(s) with a reason dropped, 1 firm(s) with a reason not in the "
+        "opener's language, 0 answer(s) that did not parse."
+    )
 
 
 def test_the_note_says_when_a_run_was_checked_before_the_causes_were_recorded() -> None:

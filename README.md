@@ -142,7 +142,7 @@ downloads a new one, so plan a live run before it.
 | Priority, Score | A from 80, B from 70, C from 60 |
 | Pitch, Why, Opener | the service to offer, the reasons with their quotes (in the site's own words) and page links, a first message |
 | Quote link | the first reason's page, opened at its quote: current browsers (Chrome, Edge, Brave, Firefox, Safari) scroll to it and highlight it |
-| Notes | what a person should know about the decision: a grade the margin kept, answers that split, reasons the quote check dropped and why |
+| Notes | what a person should know about the decision: a grade the margin kept, answers that split, reasons the quote check dropped and why, reasons not in the opener's language |
 | Source, Checked | the OpenStreetMap object and the date of the check |
 | Stage | yours: New, Contacted, Meeting, Not interested, Not a fit. The workflow never writes it; after each run it reads Meeting and Not a fit back for [learning](#learning-from-mistakes) |
 
@@ -397,8 +397,9 @@ Lessons: set 2 is in use now (on 7 firms its lessons were not drawn from: 2 mist
 4. **Checks code can prove.** When 15% of the run's firms had a reason dropped by the quote
    check, a fixed lesson for each way their quotes failed: a quote under 4 words (quote a
    sentence of 4 to 30 words that shows the reason, or leave the reason out), a quote not on the
-   site (copy it exactly), or the quote of an earlier reason again. When 5% of the model's
-   answers did not parse, a lesson about the schema. Once in use, these check lessons stay in
+   site (copy it exactly), or the quote of an earlier reason again. When 15% had a reason not in
+   the opener's language, a lesson to write reasons in it. When 5% of the model's answers did
+   not parse, a lesson about the schema. Once in use, these check lessons stay in
    every new set: when one works, the problem it is about stops showing in the runs, and a set
    drawn without it could replace the set with it on a tie in the test below.
 5. **Lessons.** Each mistake becomes one line for the model's prompt, written by code from fixed
@@ -409,9 +410,10 @@ Lessons: set 2 is in use now (on 7 firms its lessons were not drawn from: 2 mist
    from one half; the other half's firms with a reference (the newest 30) are judged again on
    their saved pages, once with the lessons in use and once with the new set. The new set is
    used only if it makes no more mistakes there. A firm counts once for each of these: a
-   decision against the reference, a reason the quote check dropped, an answer that did not
-   parse, and no decision at all. So a lesson that makes the model break the schema cannot pass
-   by fixing decisions. With fewer than 5 such firms the set waits.
+   decision against the reference, a reason the quote check dropped, a reason not in the
+   opener's language, an answer that did not parse, and no decision at all. So a lesson that
+   makes the model break the schema cannot pass by fixing decisions. With fewer than 5 such
+   firms the set waits.
 
 The decisions say which lessons they were made with: the prompt version becomes
 `qualify-v2+L3` for lesson set 3. Without lessons the prompt is exactly that of 0.5.0.
@@ -491,6 +493,19 @@ retry brought, and how long each quote was. Each is parsed again, so the report 
 one parses now. On run n8n-59, after the lesson about short quotes asked for whole sentences, it
 showed a quote of 611 characters, past the schema's 500.
 
+### Reasons in another language
+
+The prompt asks for the opener in the website's main language when the profile has an opener in
+it (Ukrainian, Russian, English), and in English otherwise; it says nothing of the reasons, and
+in the live runs some came out in English on Ukrainian sites ("Handling business disputes and
+collecting debt"). A reason should be in the opener's language, since it sits beside its quote
+and the opener in Airtable. The code counts the reasons that are not: in English under an opener
+in Ukrainian or Russian, in Cyrillic under one in English. A reason counts as English when most
+of its letters are Latin and it has at least two lowercase words of three letters or more, so a
+Ukrainian reason that names tools (CRM, 1C, Telegram) does not. The letters tell the alphabet,
+not Ukrainian from Russian. Such a reason is kept, as its quote is on the site; the firm gets a
+note, and the learning note counts the firms.
+
 ## Data and the rules it keeps
 
 - **OpenStreetMap** data is open under the ODbL: use is free with the attribution
@@ -561,6 +576,7 @@ src/lead_radar/
   qualify.py       the prompt, the checks on the answer, the score and the decision (pure)
   quotes.py        the quote check: which reasons stay, and why the rest were dropped (pure)
   quote_causes.py  why a quote is not on the site: the closest text and the cause (pure)
+  letters.py       the alphabet a text is written in, and Ukrainian or Russian letters (pure)
   osm.py           the area from its boundary, inside or not, map objects to firms (pure)
   osm_extract.py   the map file: download, weekly refresh, the pyosmium passes, saved scans
   website.py       reads a site: robots.txt, public addresses, limits; saved sites for tests

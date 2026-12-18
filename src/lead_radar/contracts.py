@@ -297,6 +297,9 @@ class LeadResult(BaseModel):
     # before 0.6.3 kept only the count
     unbacked: int = 0
     unbacked_by: Unbacked | None = None
+    # kept reasons of all the answers together not written in the opener's language; None in
+    # results stored before 0.6.6, which were not checked for it
+    reasons_in_other_language: int | None = Field(default=None, ge=0)
     reasons_held: int | None = None  # how many answers found the firm fits, with backed reasons
     grade_kept: bool = False  # the grade of the last check, kept: the score is near its band
     # qualify_at, priority_b_at and priority_a_at when the grade was given; a grade is kept only
@@ -576,6 +579,9 @@ class LearnReport(BaseModel):
     dropped_reasons: Unbacked = Field(default_factory=Unbacked)
     dropped_unrecorded: int = 0
     invalid_answers: int  # answers of this run that did not parse
+    # firms with a reason not in the opener's language; None when the run's results were not
+    # checked for it (stored before 0.6.6)
+    other_language_firms: int | None = None
     lesson_set: int | None  # the new set's id, when one was drawn
     lesson_status: LessonSetStatus | None
     test: str | None  # the test of the new set, in words

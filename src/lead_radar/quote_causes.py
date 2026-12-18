@@ -27,13 +27,13 @@ more. So the likeness is shown, but below CLOSE_ALIKE it is not taken as a cause
 from __future__ import annotations
 
 import re
-from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Literal
 
 from lead_radar.contracts import PageText
+from lead_radar.letters import Letters
 from lead_radar.quotes import CheckedPage, FoldedPage, checked_pages, fold, quote_as_checked
 
 Cause = Literal[
@@ -55,8 +55,6 @@ TRANSLATED_MARGIN = 0.1  # ...when it is this much more alike than any text in t
 CHANGED = "a passage is close, with words changed or added"
 OWN_WORDS = "no passage is a near copy: the model put it in its own words or made it up"
 
-_UKRAINIAN_ONLY = frozenset("іїєґ")
-_RUSSIAN_ONLY = frozenset("ыэъё")
 _WORD = re.compile(r"\S+")
 
 
@@ -175,62 +173,16 @@ def _alike_at_least(matcher: SequenceMatcher[str], text: str, floor: float) -> f
     return alike if alike > floor else None
 
 
-# --- the language -----------------------------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class _Letters:
-    cyrillic: int
-    latin: int
-    ukrainian: int  # letters only Ukrainian uses
-    russian: int  # letters only Russian uses
-
-    @classmethod
-    def of(cls, text: str) -> _Letters:
-        counts: Counter[str] = Counter()
-        for char in text.casefold():
-            if "\u0400" <= char <= "\u04ff":
-                counts["cyrillic"] += 1
-                counts["ukrainian"] += char in _UKRAINIAN_ONLY
-                counts["russian"] += char in _RUSSIAN_ONLY
-            elif char.isascii() and char.isalpha():
-                counts["latin"] += 1
-        return cls(counts["cyrillic"], counts["latin"], counts["ukrainian"], counts["russian"])
-
-    def language(self) -> str | None:
-        """The language of a short text, from the letters only it uses; None when they do not
-        tell."""
-        if self.latin > self.cyrillic:
-            return "Latin letters" if self.latin >= 3 else None
-        if self.ukrainian and not self.russian:
-            return "Ukrainian"
-        if self.russian and not self.ukrainian:
-            return "Russian"
-        return None
-
-    def languages(self) -> set[str]:
-        """The languages a page has more than a few words in. In running text about 7% of the
-        letters are Ukrainian-only in Ukrainian and about 2% Russian-only in Russian."""
-        found: set[str] = set()
-        if self.ukrainian >= 3 and self.ukrainian >= 0.01 * self.cyrillic:
-            found.add("Ukrainian")
-        if self.russian >= 3 and self.russian >= 0.003 * self.cyrillic:
-            found.add("Russian")
-        if self.latin >= 20 and self.latin >= 0.2 * (self.latin + self.cyrillic):
-            found.add("Latin letters")
-        return found
-
-
 def _translated(
     quote: str, pages: Sequence[CheckedPage], closest: Sequence[Passage | None]
 ) -> Explanation | None:
     """Another language: the quote's language is not the pages', or a page in another language
     has text clearly closer to the quote than any page in the quote's own. closest is the
     closest text on each page."""
-    language = _Letters.of(quote).language()
+    language = Letters.of(quote).language()
     if language is None:
         return None
-    languages = [_Letters.of(page.text).languages() for page in pages]
+    languages = [Letters.of(page.text).languages() for page in pages]
     site = set().union(*languages)
     if site and language not in site:
         best = max((each for each in closest if each is not None), key=_likeness, default=None)

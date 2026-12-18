@@ -397,6 +397,8 @@ class Qualifier:
         flags: list[str] = []
         if (dropped := unbacked_flag(shown.unbacked)) is not None:
             flags.append(dropped)
+        if shown.other_language:
+            flags.append(f"{shown.other_language} reason(s) not in the opener's language")
         opener, opener_flag = check_opener(
             assessment.opener,
             name=firm.candidate.name,
@@ -437,6 +439,7 @@ class Qualifier:
             model_scores=[each.score for each in judged],
             unbacked=unbacked.total,
             unbacked_by=unbacked,
+            reasons_in_other_language=sum(each.other_language for each in judged),
             reasons_held=verdict.held,
             grade_kept=verdict.grade_kept,
             grade_lines=profile.scoring.lines if verdict.status == "qualified" else None,

@@ -32,6 +32,7 @@ from lead_radar.contracts import (
     Status,
     Unbacked,
 )
+from lead_radar.letters import Alphabet, alphabet_of
 from lead_radar.quotes import ground_pains
 from lead_radar.signals import collapse, is_generic_mailbox
 
@@ -306,8 +307,26 @@ def check_opener(
     problem = _opener_problem(text)
     if problem is None:
         return text, None
-    template = profile.opener_fallback.get(language, profile.opener_fallback["en"])
+    template = profile.opener_fallback[opener_language(language, profile)]
     return template.format(name=name), f"opener replaced: {problem}"
+
+
+# The languages written in Cyrillic among those an opener may be in.
+_CYRILLIC_LANGUAGES = frozenset({"uk", "ru", "be", "bg", "mk"})
+
+
+def opener_language(language: str, profile: Profile) -> str:
+    """The language the prompt asks for the opener in: the website's main language when the
+    profile has an opener in it, otherwise English."""
+    return language if language in profile.opener_fallback else "en"
+
+
+def in_other_language(pains: Sequence[Pain], *, opener: str) -> int:
+    """How many reasons are not written in the opener's language: in English when the opener is
+    in a Cyrillic language, in Cyrillic when it is not. The letters tell the alphabet only, so a
+    Russian reason under a Ukrainian opener is not counted."""
+    unwanted: Alphabet = "English" if opener in _CYRILLIC_LANGUAGES else "Cyrillic"
+    return sum(1 for pain in pains if alphabet_of(pain.text) == unwanted)
 
 
 def _opener_problem(text: str) -> str | None:
@@ -340,6 +359,7 @@ class Judged:
     score: int
     holds: bool
     why: str  # the pitch and first reason when the answer holds, else what it lacks
+    other_language: int = 0  # kept reasons not in the opener's language
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,6 +393,7 @@ def judge_answer(
     pains, unbacked = ground_pains(assessment.pains, texts)
     pitch = profile.find_pitch(assessment.pitch)
     score = score_firm(assessment, reachable=reachable, profile=profile)
+    other = in_other_language(pains, opener=opener_language(assessment.language, profile))
     if not assessment.fits_profile:
         why = f"not the kind of firm the profile is for ({assessment.firm_type})"
     elif pitch is None:
@@ -380,10 +401,9 @@ def judge_answer(
     elif not pains:
         why = "no reason backed by a quote from the website"
     else:
-        return Judged(
-            assessment, pains, unbacked, pitch, score, True, f"{pitch.label}: {pains[0].text}"
-        )
-    return Judged(assessment, pains, unbacked, pitch, score, False, why)
+        why = f"{pitch.label}: {pains[0].text}"
+        return Judged(assessment, pains, unbacked, pitch, score, True, why, other)
+    return Judged(assessment, pains, unbacked, pitch, score, False, why, other)
 
 
 def combine(

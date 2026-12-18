@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.6 (2026-12-18)
+
+The prompt sets the opener's language and says nothing of the reasons', and in the live runs some
+reasons came out in English on Ukrainian sites: 2 of the 10 reasons dropped in n8n-53, and a
+half-English one earlier. A reason sits beside its quote and the opener in Airtable.
+
+- A kept reason not in the opener's language is counted: in English under an opener in Ukrainian
+  or Russian, in Cyrillic under one in English (`qualify.in_other_language`). A reason counts as
+  English when most of its letters are Latin and it has two lowercase words of three letters or
+  more, so one that names tools (CRM, 1C, Telegram) does not. It is kept, as its quote is on the
+  site; the shown answer's are noted in Airtable, and the result records all
+  (`reasons_in_other_language`; None in results stored before).
+- The learning note counts the firms with such a reason; at 15% of the run's firms a check lesson
+  asks for every reason in the opener's language, and the lesson test counts such a firm as a
+  mistake.
+- The rules baseline writes its reason in the opener's language too.
+- The letter counting moved from `quote_causes.py` to `letters.py`, which both checks use.
+
 ## 0.6.5 (2026-12-18)
 
 On n8n-59, the second live run with the lesson about short quotes, one answer did not parse: asked

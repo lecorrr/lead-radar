@@ -28,7 +28,12 @@ from lead_radar.contracts import (
 from lead_radar.evaluation import load_cases
 from lead_radar.learning import Learner
 from lead_radar.learning_store import LearningStore
-from lead_radar.lessons import QUOTE_LESSON, SHORT_QUOTE_LESSON, is_lesson_firm
+from lead_radar.lessons import (
+    LANGUAGE_LESSON,
+    QUOTE_LESSON,
+    SHORT_QUOTE_LESSON,
+    is_lesson_firm,
+)
 from lead_radar.llm import BaselineModel
 from lead_radar.service import UnknownProfileError
 from lead_radar.store import SqliteStore
@@ -175,6 +180,38 @@ def off_schema(answer: str) -> str:
     data = json.loads(answer)
     del data["fit_score"]
     return json.dumps(data, ensure_ascii=False)
+
+
+class Anglo:
+    """The rules baseline with every reason written in English, as the model wrote some on
+    Ukrainian sites, until it is given the lesson about the opener's language."""
+
+    def __init__(self) -> None:
+        self.lessons: list[Lessons | None] = []
+
+    @property
+    def name(self) -> str:
+        return "fake:anglo"
+
+    @property
+    def deterministic(self) -> bool:
+        return True
+
+    async def assess(
+        self,
+        dossier: Dossier,
+        profile: Profile,
+        problem: str | None = None,
+        lessons: Lessons | None = None,
+    ) -> ModelReply:
+        self.lessons.append(lessons)
+        reply = await BaselineModel().assess(dossier, profile, problem)
+        if lessons is not None and LANGUAGE_LESSON in lessons.items:
+            return replace(reply, model=self.name)
+        data = json.loads(reply.text)
+        for pain in data["pains"]:
+            pain["pain"] = "the site describes this work"
+        return replace(reply, text=json.dumps(data, ensure_ascii=False), model=self.name)
 
 
 def no_fit(answer: str) -> str:
@@ -341,6 +378,46 @@ async def test_a_run_that_calls_for_nothing_new_leaves_the_set_in_use(
     assert (report.lesson_set, report.test_cost_usd) == (None, 0.0)
     [in_use] = LearningStore(run).lesson_sets(PROFILE)
     assert [lesson.text for lesson in in_use.lessons] == [SHORT_QUOTE_LESSON, QUOTE_LESSON]
+
+
+async def test_reasons_not_in_the_openers_language_teach_the_lesson_about_it(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    candidates = [
+        case.candidate.model_dump(mode="json") for case in load_cases() if case.profile == PROFILE
+    ]
+    request = QualifyRequest.model_validate(
+        {"profile": PROFILE, "run_id": "n8n-1", "candidates": candidates}
+    )
+    anglo = Anglo()
+    await make_qualifier(profiles, reader, store, model=anglo).qualify(request)
+
+    report = await learner(profiles, store, model=anglo, reviewer=Reviewer()).learn(learn())
+
+    english = [
+        check for check in store.checks_of("n8n-1") if check.result.reasons_in_other_language
+    ]
+    assert report.other_language_firms == len(english) > 0
+    assert f"{len(english)} firm(s) with a reason not in the opener's language" in report.text
+    [drawn] = LearningStore(store).lesson_sets(PROFILE)
+    assert [lesson.text for lesson in drawn.lessons if lesson.source == "check"] == [
+        LANGUAGE_LESSON
+    ]
+    # given the lesson, the model writes its reasons in the opener's language on the test firms
+    assert report.lesson_status == "active"
+    assert drawn.test is not None
+    assert drawn.test.mistakes_new < drawn.test.mistakes_in_use
+
+
+async def test_a_run_stored_before_the_language_check_is_not_counted_for_it(
+    profiles: dict[str, Profile], run: SqliteStore
+) -> None:
+    for check in run.checks_of("n8n-1"):
+        older = check.result.model_copy(update={"reasons_in_other_language": None})
+        run.save(older, profile=check.profile, run_id="n8n-1", recheck_after=Clock()())
+    report = await learner(profiles, run, reviewer=Reviewer()).learn(learn())
+    assert report.other_language_firms is None
+    assert "opener's language" not in report.text
 
 
 async def test_reasons_dropped_before_their_cause_was_recorded_get_no_quote_lesson(

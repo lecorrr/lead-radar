@@ -128,12 +128,19 @@ class Learner:
         recorded = [decision.unbacked_by for decision in judged if decision.unbacked_by is not None]
         dropped_reasons = sum(recorded, Unbacked())
         unrecorded = sum(decision.unbacked for decision in judged if decision.unbacked_by is None)
+        languages = [
+            decision.reasons_in_other_language
+            for decision in judged
+            if decision.reasons_in_other_language is not None
+        ]
+        other_language = sum(1 for count in languages if count) if languages else None
         checks = check_lessons(
             firms=len(judged),
             dropped_firms=dropped,
             dropped=dropped_reasons,
             answers=answers,
             invalid=invalid,
+            other_language_firms=other_language,
         )
         active = self._records.active_set(profile.name)
         in_use = () if active is None else active.lessons
@@ -159,6 +166,7 @@ class Learner:
             dropped_reasons=dropped_reasons,
             dropped_unrecorded=unrecorded,
             invalid_answers=invalid,
+            other_language_firms=other_language,
             lesson_set=None if new_set is None else new_set.id,
             lesson_status=None if new_set is None else new_set.status,
             test=None if new_set is None or new_set.test is None else new_set.test.why,

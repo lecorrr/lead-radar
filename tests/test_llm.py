@@ -20,6 +20,7 @@ from lead_radar.contracts import (
     Unbacked,
     describe_error,
 )
+from lead_radar.letters import alphabet_of
 from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel, openai_cost_usd
 from lead_radar.qualify import PROMPT_VERSION, parse_answer
 from lead_radar.quotes import ground_pains
@@ -256,6 +257,20 @@ async def test_baseline_answers_in_the_schema_with_quotes_from_the_site(profile:
     assert len(kept) == 2
     assert dropped == Unbacked()
     assert answer.fit_score == 74  # 45 + 12 per quoted sentence + 5 for no client portal
+
+
+@pytest.mark.parametrize(
+    ("language", "alphabet"),
+    [("uk", "Cyrillic"), ("ru", "Cyrillic"), ("en", "English"), ("de", "English")],
+)
+async def test_the_baseline_writes_its_reasons_in_the_openers_language(
+    profile: Profile, language: str, alphabet: str
+) -> None:
+    site = dossier()
+    site = replace(site, signals=site.signals.model_copy(update={"language": language}))
+    answer = parse_answer((await BaselineModel().assess(site, profile)).text)
+    assert answer.pains
+    assert {alphabet_of(pain.pain) for pain in answer.pains} == {alphabet}
 
 
 @pytest.mark.parametrize(

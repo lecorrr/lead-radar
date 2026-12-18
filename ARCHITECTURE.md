@@ -36,7 +36,8 @@ The service is one flat package, `src/lead_radar/`, about 4,000 statements.
 | `signals.py` | **Logic.** HTML to visible text, links worth following, role mailboxes, phones, contact form, client portal, careers page, chat widget, language | contracts, bs4 |
 | `qualify.py` | **Logic.** Website address checks, the prompt (versioned) and its JSON schema, which parts of each answer survive (pitch, opener; quotes through `quotes.py`), each answer's score, the decision from all of them and the grade margin | contracts, signals, quotes |
 | `quotes.py` | **Logic.** The quote check: a reason stays when its quote is on a page the model saw, as written or by its letters alone; why each dropped reason was dropped; the kept quote in the site's wording and a link to it | contracts, signals |
-| `quote_causes.py` | **Logic.** Why a quote is not on the pages: the closest text and a likely cause | contracts, quotes, signals |
+| `quote_causes.py` | **Logic.** Why a quote is not on the pages: the closest text and a likely cause | contracts, letters, quotes, signals |
+| `letters.py` | **Logic.** The letters of a text: Latin or Cyrillic, and the letters only Ukrainian or only Russian use; the alphabet of a reason | |
 | `osm.py` | **Logic.** An area from its boundary ways (joined end to end into rings), inside or not (even-odd over all rings), map objects to candidates | contracts |
 | `osm_extract.py` | The map file: download with the .md5 check, weekly refresh, the old copy kept when a refresh fails; five filtered pyosmium passes; one search at a time, with saved scans | contracts, osm, httpx, osmium |
 | `website.py` | Reading a site: robots.txt, public-address check before every request, redirects, size and time limits; the saved-sites stand-in | contracts, signals, httpx |
@@ -62,10 +63,10 @@ The service is one flat package, `src/lead_radar/`, about 4,000 statements.
 | `profiles/*.yaml` | A domain: who the agency is, the ideal customer, map tags, pitches, scoring | |
 
 `tests/test_boundaries.py` enforces the two rules that keep it modular: `contracts`,
-`signals`, `qualify`, `quotes`, `quote_causes`, `review`, `osm`, `labels`, `agreement`,
-`lessons` and `migrations` load no I/O library (no httpx, openai, sqlite3, FastAPI, pyosmium), and the adapters (`website`,
-`llm`, `store`, `learning_store`, `osm_extract`) import no other adapter, no service and no
-wiring.
+`signals`, `qualify`, `quotes`, `quote_causes`, `letters`, `review`, `osm`, `labels`,
+`agreement`, `lessons` and `migrations` load no I/O library (no httpx, openai, sqlite3,
+FastAPI, pyosmium), and the adapters (`website`, `llm`, `store`, `learning_store`,
+`osm_extract`) import no other adapter, no service and no wiring.
 
 ## Finding the firms
 
@@ -144,11 +145,14 @@ wiring.
    from the start of a word on the page to the end of one. A dropped reason records why: too short,
    not on the site, or an earlier reason's quote again (`LeadResult.unbacked_by`; results stored
    before 0.6.3 keep only the count). A kept quote is stored as the site words it, and with a link
-   that opens the page at it (a text fragment, `#:~:text=`). The pitch must be one the profile
-   offers. An opener with a link, an email, a phone number, a price or more than 400 characters is
-   replaced with the profile's stock text in the site's language. Each of these is a flag. The
-   profile's stock texts (`opener_fallback`: uk, ru, en) are also the languages the prompt lets an
-   opener use, and the order sites are asked in; a site in another language gets an English opener.
+   that opens the page at it (a text fragment, `#:~:text=`). A kept reason not in the opener's
+   language (`qualify.opener_language`) is counted (`qualify.in_other_language`, by
+   `letters.alphabet_of`): English under a Ukrainian or Russian opener, Cyrillic under an English
+   one. The pitch must be one the profile offers. An opener with a link, an email, a phone number, a
+   price or more than 400 characters is replaced with the profile's stock text in the site's
+   language. Each of these is a flag. The profile's stock texts (`opener_fallback`: uk, ru, en) are
+   also the languages the prompt lets an opener use, and the order sites are asked in; a site in
+   another language gets an English opener.
 6. **Decision** (`qualify.combine`, code, not the model): each answer's score = the model's
    fit + the profile's adjustment for the firm's size − a penalty when there is no way to
    contact it. The careers page and the client portal are in the model's prompt, so the score
@@ -218,31 +222,31 @@ runs at a time, so a retried request waits and then finds the work done.
 3. **References** (`lessons.references`): a person's label, else the stage, else the latest
    review. A label or review is tied to the run whose pages it judged, so it is compared with
    that run's decision; a stage is compared with the firm's latest decision.
-4. **The note's counts** (`lessons.tally`): the run's decisions against their references, and
-   the code's own checks: firms with a reason dropped, answers that did not parse.
-5. **Lessons** (`lessons.draw_lessons`, `lesson_from`): first the code checks' fixed lessons, in
-   one order: those the run calls for (when 15% of the firms had a reason dropped, one for each
-   cause the check recorded: too short, not on the site, repeated; none for reasons checked
-   before 0.6.3, which recorded no cause; when 5% of the answers did not parse, the schema
-   lesson), and those of the set in use (`lessons.merge_check_lessons`). A check lesson that
-   works makes its problem stop showing, so a run no longer calls for it, and a set drawn
-   without it could replace it on a tie; it leaves when a person turns the set off. Then one
-   line per mistake, the newest first, at most 8 in all. A line is built only from fixed facts: the
-   kind of firm from the profile, the model's verb, score, size and fit, and what the reference
-   found; never a name, a quote or a reason, so neither a website nor a model writes into the
-   prompt. Lessons come only from firms with an even CRC-32 of their key
+4. **The note's counts** (`lessons.tally`): the run's decisions against their references, and the
+   code's own checks: firms with a reason dropped, firms with a reason not in the opener's language
+   (none counted for results stored before 0.6.6), answers that did not parse.
+5. **Lessons** (`lessons.draw_lessons`, `lesson_from`): first the code checks' fixed lessons, in one
+   order: those the run calls for (when 15% of the firms had a reason dropped, one for each cause
+   the check recorded: too short, not on the site, repeated; none for reasons checked before 0.6.3,
+   which recorded no cause; when 15% had a reason not in the opener's language, the language lesson;
+   when 5% of the answers did not parse, the schema lesson), and those of the set in use
+   (`lessons.merge_check_lessons`). A check lesson that works makes its problem stop showing, so a
+   run no longer calls for it, and a set drawn without it could replace it on a tie; it leaves when
+   a person turns the set off. Then one line per mistake, the newest first, at most 8 in all. A line
+   is built only from fixed facts: the kind of firm from the profile, the model's verb, score, size
+   and fit, and what the reference found; never a name, a quote or a reason, so neither a website
+   nor a model writes into the prompt. Lessons come only from firms with an even CRC-32 of their key
    (`lessons.is_lesson_firm`).
-6. **The test** (`Learner._consider`): the other half's firms with a reference and saved pages,
-   the newest 30, are judged again through the real `Qualifier` on those pages, once with the
-   set in use and once with the new set (`LEAD_RADAR_MODEL_CALLS` answers each). A firm counts
-   one mistake for each of these (`lessons.count_test_mistakes`): a decision against the
-   reference, a reason dropped, an answer that did not parse (from the test's own calls,
-   `store.calls_of`), and no decision at all. Without the last two, a lesson that broke the
-   answers would have passed, a firm left without a decision counting as none. The new set
-   becomes the one in use when it makes no more mistakes than the set in use; with fewer than 5
-   firms it waits as *pending*, until a later set replaces it. A set the same as the one in
-   use, as a set a person turned off, or as the latest set tried on as many firms is not tried
-   again.
+6. **The test** (`Learner._consider`): the other half's firms with a reference and saved pages, the
+   newest 30, are judged again through the real `Qualifier` on those pages, once with the set in use
+   and once with the new set (`LEAD_RADAR_MODEL_CALLS` answers each). A firm counts one mistake for
+   each of these (`lessons.count_test_mistakes`): a decision against the reference, a reason
+   dropped, a reason not in the opener's language, an answer that did not parse (from the test's own
+   calls, `store.calls_of`), and no decision at all. Without the last two, a lesson that broke the
+   answers would have passed, a firm left without a decision counting as none. The new set becomes
+   the one in use when it makes no more mistakes than the set in use; with fewer than 5 firms it
+   waits as *pending*, until a later set replaces it. A set the same as the one in use, as a set a
+   person turned off, or as the latest set tried on as many firms is not tried again.
 7. **Use**: `qualify.build_messages` puts the set's lines after the rules of the system prompt
    and `qualify.prompt_version` names it (`qualify-v2+L3`), so every decision and model call
    says which lessons it was made with. Without a set the prompt is exactly `qualify-v2`. The
