@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -55,7 +56,7 @@ def test_outcomes_become_what_airtable_holds_now(store: SqliteStore) -> None:
     assert learning.outcomes("p") == []
 
 
-def test_an_active_set_replaces_the_one_in_use_and_others_wait_beside_it(
+def test_an_active_set_replaces_the_one_in_use_and_the_one_that_waited(
     store: SqliteStore,
 ) -> None:
     learning = LearningStore(store)
@@ -69,7 +70,7 @@ def test_an_active_set_replaces_the_one_in_use_and_others_wait_beside_it(
     assert learning.active_set("p") == second
     assert [(each.id, each.status) for each in learning.lesson_sets("p")] == [
         (second.id, "active"),
-        (waiting.id, "pending"),
+        (waiting.id, "replaced"),
         (first.id, "replaced"),
     ]
     assert learning.lesson_sets("p", limit=1) == [second]
@@ -178,3 +179,36 @@ def test_a_version_3_database_gets_the_tables_for_learning(tmp_path: Path) -> No
         assert store.active_lessons("p") is not None
     finally:
         store.close()
+
+
+def test_a_set_that_waited_for_a_test_is_replaced_by_the_next_set(store: SqliteStore) -> None:
+    learning = LearningStore(store)
+    waited = learning.save_lesson_set("p", "r1", [LESSON], status="pending", test=None, now=NOW)
+    other = learning.save_lesson_set("q", "r1", [LESSON], status="pending", test=None, now=NOW)
+    learning.save_lesson_set("p", "r2", [LESSON], status="not kept", test=TEST, now=NOW)
+    later = learning.save_lesson_set("p", "r3", [OTHER], status="pending", test=None, now=NOW)
+    learning.save_lesson_set("p", "r4", [LESSON], status="active", test=TEST, now=NOW)
+    status = {each.id: each.status for each in learning.lesson_sets("p")}
+    assert (status[waited.id], status[later.id]) == ("replaced", "replaced")
+    assert [each.status for each in learning.lesson_sets("q")] == ["pending"]
+    assert other.id not in status
+
+
+def test_upgrading_marks_the_sets_0_6_0_left_waiting(tmp_path: Path) -> None:
+    path = tmp_path / "radar.sqlite3"
+    conn = sqlite3.connect(path)
+    for number, script in enumerate(MIGRATIONS[:4], start=1):
+        conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {number};\nCOMMIT;")
+    rows = [("p", "pending"), ("p", "active"), ("p", "pending"), ("q", "pending")]
+    conn.executemany(
+        "INSERT INTO lesson_sets (profile, run_id, created_at, status, lessons_json) "
+        "VALUES (?, 'r1', '2026-12-18T09:04:29+00:00', ?, '[]')",
+        rows,
+    )
+    conn.commit()
+    conn.close()
+    SqliteStore.open(path).close()
+    with closing(sqlite3.connect(path)) as after:
+        found = after.execute("SELECT profile, status FROM lesson_sets ORDER BY id").fetchall()
+    # the newest set of each profile keeps its status, even when it waits
+    assert found == [("p", "replaced"), ("p", "active"), ("p", "pending"), ("q", "pending")]

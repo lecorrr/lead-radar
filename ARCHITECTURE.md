@@ -225,8 +225,9 @@ runs at a time, so a retried request waits and then finds the work done.
    set in use and once with the new set (`LEAD_RADAR_MODEL_CALLS` answers each). A mistake is a
    decision against the reference, plus one for a firm with a reason dropped. The new set
    becomes the one in use when it makes no more mistakes than the set in use; with fewer than 5
-   firms it waits as *pending*. A set the same as the one in use, as a set a person turned off,
-   or as the latest set tried on as many firms is not tried again.
+   firms it waits as *pending*, until a later set replaces it. A set the same as the one in
+   use, as a set a person turned off, or as the latest set tried on as many firms is not tried
+   again.
 7. **Use**: `qualify.build_messages` puts the set's lines after the rules of the system prompt
    and `qualify.prompt_version` names it (`qualify-v2+L3`), so every decision and model call
    says which lessons it was made with. Without a set the prompt is exactly `qualify-v2`. The
@@ -246,7 +247,8 @@ The SQLite schema changes only by appending to `migrations.MIGRATIONS`; `PRAGMA 
 records how many ran, and a database newer than the code is refused. Migration 2 (0.3.0)
 added the run history, filled from the latest checks, and the call number of a model call.
 Migration 3 (0.5.0) added the saved pages and the labels. Migration 4 (0.6.0) added the
-reviews, the stages and the lesson sets.
+reviews, the stages and the lesson sets; migration 5 (0.6.1) marks as replaced the waiting sets
+that 0.6.0 left behind a later set.
 `lead-radar recheck` makes stored firms due again without touching either.
 
 ## Threat model

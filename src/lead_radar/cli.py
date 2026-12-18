@@ -411,7 +411,7 @@ def _airtable_setup(args: argparse.Namespace) -> int:
         for problem in report.wrong_types:
             print(f"fix by hand: {problem}")
         for choice in report.missing_choices:
-            print(f"add by hand (the API cannot add a choice): {choice}")
+            print(f"add in the field's settings in Airtable (its API cannot): {choice}")
 
     asyncio.run(run())
     return 0

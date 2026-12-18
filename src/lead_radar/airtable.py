@@ -7,7 +7,8 @@ reads it back: "Meeting" and "Not a fit" tell lead-radar's learning step what a 
 to be.
 
 Airtable's API cannot add a choice to an existing select field, so a missing choice is reported
-for a person to add (in a cell of the field, typing the choice offers to add it).
+for a person to add in the field's settings (typed into a cell, it would also become that
+lead's stage).
 """
 
 from __future__ import annotations

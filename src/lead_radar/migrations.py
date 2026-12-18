@@ -111,4 +111,14 @@ MIGRATIONS: tuple[str, ...] = (
     );
     CREATE INDEX lesson_sets_by_profile ON lesson_sets (profile, status);
     """,
+    # 0.6.1: a set that waited for a test is replaced by any later set of its profile; 0.6.0
+    # left such sets waiting.
+    """
+    UPDATE lesson_sets SET status = 'replaced'
+    WHERE status = 'pending'
+      AND EXISTS (
+        SELECT 1 FROM lesson_sets AS later
+        WHERE later.profile = lesson_sets.profile AND later.id > lesson_sets.id
+      );
+    """,
 )

@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.1 (2026-12-18)
+
+From the first live runs of the learning step.
+
+- A lesson set that waited for a test is marked replaced when a later set is stored. Only the
+  newest set is ever tested, but 0.6.0 left the older one listed as waiting: after the first
+  two live runs, `lessons` showed set 1 waiting beside set 2, the same lesson, in use. A
+  migration marks the sets 0.6.0 left that way.
+- The README gives the reviewer's measured cost: $0.15 and $0.13 for 10 firms on the first two
+  runs, about $0.014 a firm, against an estimate of $0.30 to $0.70.
+- The README and `make airtable` say to add the Stage choice *Not a fit* in the field's
+  settings. Typed into a cell, as 0.6.0 suggested, it would also mark that lead as not a fit.
+
 ## 0.6.0 (2026-12-17)
 
 0.5.0 measured the decisions against a person's labels, but labelling needs someone who knows

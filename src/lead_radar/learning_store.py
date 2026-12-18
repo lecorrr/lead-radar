@@ -119,14 +119,17 @@ class LearningStore:
         test: LessonTest | None,
         now: datetime,
     ) -> LessonSet:
-        """Store a lesson set; an active one replaces the set in use, in the same transaction."""
+        """Store a lesson set, in one transaction with what it replaces: an active one
+        replaces the set in use, and any new set replaces the sets still waiting for a test
+        (only the newest set is ever tested again)."""
         with self._db.transaction() as conn:
-            if status == "active":
-                conn.execute(
-                    "UPDATE lesson_sets SET status = 'replaced' "
-                    "WHERE profile = ? AND status = 'active'",
-                    (profile,),
-                )
+            replaced = ("active", "pending") if status == "active" else ("pending",)
+            marks = ", ".join("?" for _ in replaced)  # placeholders only; the values are bound
+            conn.execute(
+                f"UPDATE lesson_sets SET status = 'replaced' "  # noqa: S608
+                f"WHERE profile = ? AND status IN ({marks})",
+                (profile, *replaced),
+            )
             cursor = conn.execute(
                 "INSERT INTO lesson_sets (profile, run_id, created_at, status, lessons_json, "
                 "test_json) VALUES (?, ?, ?, ?, ?, ?)",

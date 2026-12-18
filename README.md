@@ -146,8 +146,9 @@ A grid view filtered on an empty Stage, sorted by Score, is the week's work. Air
 view* gives a read-only link.
 
 A table made before 0.6.0 lacks the Stage choice *Not a fit*. `make airtable` says so, since
-Airtable's API cannot add a choice to a field: type *Not a fit* into any Stage cell and Airtable
-offers to add it.
+Airtable's API cannot add a choice to a field: open the Stage column's menu, choose *Edit field*,
+add the option *Not a fit* and save. Typed into a cell instead, it would also mark that lead as
+not a fit.
 
 A lead that no longer qualifies when it is checked again keeps its row: Priority, Pitch and
 Opener are cleared, so nobody sends an old opener, and Why says why and when. The Telegram
@@ -370,7 +371,7 @@ run, and a short note follows the summary in Telegram:
 
 ```
 Lead radar learning · automation-agency
-Reviewed 10 firm(s) with openai:gpt-6.2-sol on their saved pages ($0.41).
+Reviewed 10 firm(s) with openai:gpt-6.2-sol on their saved pages ($0.15).
 Airtable: 3 lead(s) with a Stage.
 This run against the references: 9 of 11 alike; 1 qualified that are not leads, 1 leads rejected.
 Lessons: set 2 is in use now (on 7 firms its lessons were not drawn from: 2 mistake(s), 4 with the lessons in use, $0.02).
@@ -422,11 +423,10 @@ lessons until a new set passes its test. `learn` runs the step by hand for the l
 | `LEAD_RADAR_REVIEWER_MAX_OUTPUT_TOKENS` | 16000 | reasoning included, so at most $0.16 a firm |
 | `LEAD_RADAR_REVIEW_LIMIT` | 10 | firms reviewed per run; 0 leaves the reviewer out |
 
-**Cost, estimated:** a firm's pages are about 3,450 tokens, so a review costs about $0.007 in
-and, for 2,000 to 6,000 tokens of reasoning and answer, $0.02 to $0.06 out: roughly $0.30 to
-$0.70 for 10 firms. This has not been measured yet; the note gives each run's real cost. A
-test, run only when a new lesson set is drawn, asks `gpt-6-luna` about up to 30 firms twice:
-about $0.10.
+**Cost:** the reviews of the first two live runs, on 18 December 2026, cost $0.15 and $0.13 for
+10 firms each: about $0.014 a firm, half for the 3,450 tokens of a firm's pages and half for
+the reasoning and the answer. The note gives each run's cost. A test, run only when a new lesson
+set is drawn, asks `gpt-6-luna` about up to 30 firms twice: at most about $0.10.
 
 ## Data and the rules it keeps
 
