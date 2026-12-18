@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.5 (2026-12-18)
+
+On n8n-59, the second live run with the lesson about short quotes, one answer did not parse: asked
+for whole sentences, the model quoted a passage of 611 characters, past the schema's 500. Its
+retry parsed. The test that decides whether a lesson set is used could not have seen it: it
+counted wrong decisions and dropped reasons only, and a firm whose answers all failed got no
+decision and so counted as no mistake at all.
+
+- The test counts, for each firm, an answer that did not parse and a firm left without a
+  decision, beside a decision against the reference and a reason dropped. A lesson that breaks
+  the answers no longer passes by fixing decisions (two tests show both ways on 0.6.4).
+- `lead-radar answers` lists a run's answers that did not parse (the latest run unless `--run`
+  names one): why, parsed again, what the retry brought, and how long each quote was.
+- The store reads a run's calls back (`calls_of`) and names the latest run with one
+  (`latest_call_run`); the number of attempts per call is `qualify.ANSWER_ATTEMPTS`, and a firm
+  whose answers never parsed now says "no answer of the model parsed in 2 attempts".
+
 ## 0.6.4 (2026-12-18)
 
 Set 3, with the lesson about short quotes, went into use after the live run n8n-53, and the next

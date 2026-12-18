@@ -50,6 +50,10 @@ class WebsiteError(ValueError):
     """The website address of a candidate cannot be used."""
 
 
+# An answer that does not parse is asked for again once, with the reason; then the call is given up.
+ANSWER_ATTEMPTS = 2
+
+
 class AnswerError(ValueError):
     """The model's answer is not a valid assessment."""
 
@@ -274,12 +278,16 @@ def _describe_signals(signals: Signals) -> str:
 # --- what survives of the answer ------------------------------------------------------------
 
 
-def parse_answer(text: str) -> Assessment:
-    cleaned = _FENCE.sub("", text.strip())
+def load_answer(text: str) -> object:
+    """A model's answer as JSON, without a code fence around it."""
     try:
-        data = json.loads(cleaned)
+        return json.loads(_FENCE.sub("", text.strip()))
     except json.JSONDecodeError as error:
         raise AnswerError(f"the answer is not valid JSON ({error.msg})") from error
+
+
+def parse_answer(text: str) -> Assessment:
+    data = load_answer(text)
     try:
         return Assessment.model_validate(data)
     except ValidationError as error:

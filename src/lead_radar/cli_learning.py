@@ -1,6 +1,7 @@
 """The parts of the `lead-radar` command that check decisions and learn from them: the label sheet
 (`labels`), the learning step (`learn`), the lessons it keeps (`lessons`) and why reasons were
-dropped (`quotes`). Each command parses its arguments and calls functions that live elsewhere."""
+dropped (`quotes`), and why the model's answers did not parse (`answers`). Each command parses its
+arguments and calls functions that live elsewhere."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from lead_radar.answer_report import format_answer_report, report_unparsed_answers
 from lead_radar.cli_common import MODELS, command_settings, fail, positive
 from lead_radar.config import load_profiles
 from lead_radar.contracts import LearnRequest
@@ -53,6 +55,13 @@ def add_commands(commands: _Commands) -> None:
         "--run", dest="run_id", help="a run id; the latest run with saved pages by default"
     )
     quotes.set_defaults(handler=_quotes)
+    answers = commands.add_parser(
+        "answers", help="a run's answers that did not parse: why, and what each retry brought"
+    )
+    answers.add_argument(
+        "--run", dest="run_id", help="a run id; the latest run the model answered in by default"
+    )
+    answers.set_defaults(handler=_answers)
 
 
 def _add_labels(commands: _Commands) -> None:
@@ -170,4 +179,11 @@ def _quotes(args: argparse.Namespace) -> int:
     settings = command_settings()
     with closing(SqliteStore.open(settings.db_path)) as store:
         print(format_quote_report(report_dropped_quotes(store, args.run_id)))
+    return 0
+
+
+def _answers(args: argparse.Namespace) -> int:
+    settings = command_settings()
+    with closing(SqliteStore.open(settings.db_path)) as store:
+        print(format_answer_report(report_unparsed_answers(store, args.run_id)))
     return 0

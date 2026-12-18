@@ -1,5 +1,5 @@
-"""The `learn`, `lessons` and `quotes` commands, on a run of the rules baseline on the saved
-websites."""
+"""The `learn`, `lessons`, `quotes` and `answers` commands, on a run of the rules baseline on the
+saved websites."""
 
 from __future__ import annotations
 
@@ -115,3 +115,20 @@ def test_quotes_reports_the_latest_run(run: Path, capsys: pytest.CaptureFixture[
 def test_quotes_without_a_run_says_why(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["quotes"]) == 1
     assert "no run has saved pages yet" in capsys.readouterr().err
+
+
+def test_answers_reports_the_latest_run(run: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    capsys.readouterr()
+    assert cli.main(["answers"]) == 0
+    assert re.fullmatch(
+        r"Every answer of run cli-\S+ parsed \(10 answer\(s\)\)\.\n", capsys.readouterr().out
+    )
+    assert cli.main(["answers", "--run", "n8n-404"]) == 1
+    assert "run n8n-404 stored no call to the model; the latest run that did is cli-" in (
+        capsys.readouterr().err
+    )
+
+
+def test_answers_without_a_run_says_why(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["answers"]) == 1
+    assert "the model has answered in no run yet" in capsys.readouterr().err

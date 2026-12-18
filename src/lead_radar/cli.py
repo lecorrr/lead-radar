@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 
 from lead_radar import __version__
 from lead_radar.airtable import AirtableError, airtable_client, setup_table
+from lead_radar.answer_report import AnswerReportError
 from lead_radar.cli_common import MODELS, command_settings, positive
 from lead_radar.cli_learning import add_commands as add_learning_commands
 from lead_radar.config import (
@@ -63,7 +64,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ) as error:  # fmt: skip
         print(f"lead-radar: {error}", file=sys.stderr)
         return 2
-    except (LabelsError, QuoteReportError) as error:
+    except (LabelsError, QuoteReportError, AnswerReportError) as error:
         print(f"lead-radar: {error}", file=sys.stderr)
         return 1
 

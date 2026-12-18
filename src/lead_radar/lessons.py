@@ -17,7 +17,7 @@ from __future__ import annotations
 import html
 import random
 import zlib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
@@ -295,11 +295,18 @@ def draw_lessons(
     return tuple(chosen)
 
 
-def count_test_mistakes(pairs: Iterable[tuple[LeadResult, Reference]]) -> int:
-    """Mistakes in a test: decisions against the reference, and reasons the quote check dropped
-    (one per firm)."""
+def count_test_mistakes(
+    pairs: Iterable[tuple[LeadResult, Reference]], *, unparsed: Collection[str]
+) -> int:
+    """Mistakes in a test, one for each of these a firm has: a decision against the reference, a
+    reason the quote check dropped, an answer that did not parse (`unparsed` are those firms'
+    keys), and no decision at all, as when no answer parsed. Answers that break the schema
+    count, so a lesson that makes the model break it cannot pass its test by doing so."""
     return sum(
-        int(bool(is_mistake(decision, reference))) + int(decision.unbacked > 0)
+        int(bool(is_mistake(decision, reference)))
+        + int(decision.unbacked > 0)
+        + int(decision.key in unparsed)
+        + int(decision.status == "skipped")
         for decision, reference in pairs
     )
 

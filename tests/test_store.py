@@ -184,6 +184,26 @@ def test_a_runs_answers_are_the_ones_its_decisions_were_made_from(store: SqliteS
     assert store.answers_of("none") == []
 
 
+def test_a_runs_calls_come_back_as_recorded_in_order(store: SqliteStore) -> None:
+    recorded = [
+        replace(call("r1", key="b.ua"), outcome="invalid", answer="not json"),
+        replace(call("r1", key="b.ua"), attempt=2, cost_usd=None),
+        replace(call("r1", call_number=2, key="a.ua"), outcome="error", answer="timed out"),
+    ]
+    for each in recorded:
+        store.record_call(each)
+    store.record_call(call("r2"))
+    assert store.calls_of("r1") == recorded
+    assert store.calls_of("none") == []
+
+
+def test_the_latest_call_run_is_the_run_of_the_newest_call(store: SqliteStore) -> None:
+    assert store.latest_call_run() is None
+    store.record_call(call("n8n-2"))
+    store.record_call(call("n8n-1"))  # an older run's batch, retried later
+    assert store.latest_call_run() == "n8n-1"
+
+
 def test_a_version_1_database_keeps_its_checks_as_history(tmp_path: Path) -> None:
     path = tmp_path / "radar.sqlite3"
     conn = sqlite3.connect(path)

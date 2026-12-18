@@ -16,7 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from lead_radar.contracts import (
     CallTotals,
@@ -466,6 +466,41 @@ class SqliteStore:
                 (run_id,),
             ).fetchone()
         return int(row[0]), int(row[1])
+
+    def calls_of(self, run_id: str) -> list[ModelCall]:
+        """Every call to the model in a run, retries and failed calls included, in the order
+        they were made."""
+        with self._transaction() as conn:
+            rows = conn.execute(
+                "SELECT run_id, key, model, prompt_version, attempt, outcome, input_tokens, "
+                "output_tokens, duration_ms, cost_usd, answer, created_at, call FROM model_calls "
+                "WHERE run_id = ? ORDER BY id",
+                (run_id,),
+            ).fetchall()
+        return [
+            ModelCall(
+                run_id=str(row[0]),
+                key=str(row[1]),
+                model=str(row[2]),
+                prompt_version=str(row[3]),
+                attempt=int(row[4]),
+                outcome=cast("CallOutcome", str(row[5])),  # the table's CHECK allows no other
+                input_tokens=int(row[6]),
+                output_tokens=int(row[7]),
+                duration_ms=int(row[8]),
+                cost_usd=None if row[9] is None else float(row[9]),
+                answer=str(row[10]),
+                created_at=datetime.fromisoformat(str(row[11])),
+                call=int(row[12]),
+            )
+            for row in rows
+        ]
+
+    def latest_call_run(self) -> str | None:
+        """The run of the newest call to the model; None before the first."""
+        with self._transaction() as conn:
+            row = conn.execute("SELECT run_id FROM model_calls ORDER BY id DESC LIMIT 1").fetchone()
+        return None if row is None else str(row[0])
 
     def answers_of(self, run_id: str) -> list[StoredAnswer]:
         """The answers a run's decisions were made from, by firm and call: each call's answer

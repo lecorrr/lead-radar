@@ -41,6 +41,7 @@ from lead_radar.contracts import (
     Unbacked,
 )
 from lead_radar.qualify import (
+    ANSWER_ATTEMPTS,
     AnswerError,
     WebsiteError,
     check_opener,
@@ -354,7 +355,7 @@ class Qualifier:
     ) -> tuple[Assessment, ModelReply]:
         """Ask the model; an invalid answer is retried once with the reason, then given up."""
         problem: str | None = None
-        for attempt in (1, 2):
+        for attempt in range(1, ANSWER_ATTEMPTS + 1):
             try:
                 reply = await self._model.assess(dossier, firm.profile, problem, firm.lessons)
             except ModelError as error:
@@ -368,7 +369,9 @@ class Qualifier:
                 continue
             self._record(firm, call, attempt, "ok", reply, reply.text)
             return assessment, reply
-        raise _UnansweredError(f"the model's answer was invalid twice: {problem}")
+        raise _UnansweredError(
+            f"no answer of the model parsed in {ANSWER_ATTEMPTS} attempts: {problem}"
+        )
 
     def _judge(
         self,

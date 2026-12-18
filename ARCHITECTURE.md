@@ -54,6 +54,7 @@ The service is one flat package, `src/lead_radar/`, about 4,000 statements.
 | `labels.py` | **Logic.** The label sheet: a run's firms as CSV without their decisions, a filled-in sheet read back (any separator, every problem named, all or nothing), what an import changes | contracts |
 | `agreement.py` | **Logic.** Decisions against labels: agreement, precision, recall with Wilson intervals, leads per grade, the differences; several trials side by side | contracts, review |
 | `labelling.py` | The labels commands' work: export, import, report and the labelled-firm eval, between the store and the sheet | labels, agreement, evaluation, store |
+| `answer_report.py` | The `answers` command's work: a run's calls to the model from the store (`store.calls_of`), each answer that did not parse parsed again, with what its retry brought and how long its quotes were; the report as text | qualify, store |
 | `quote_report.py` | The `quotes` command's work: a run's answers and saved pages from the store, each quote checked again and each dropped one explained, each firm's count compared with the run's; the report as text | quote_causes, quotes, qualify, signals, store |
 | `cli.py`, `cli_learning.py`, `cli_common.py` | The `lead-radar` command; parses and calls. `cli_learning.py` has the labels, learn, lessons and quotes commands | everything |
 | `evaluation.py` | The evals: cases on saved sites, and labelled firms on their saved pages, both through the real service | service, wiring, agreement |
@@ -130,13 +131,13 @@ wiring.
    from (see *Checking decisions against a person*).
 3. **Signals** (`signals.py`), by code: role mailboxes only (info@, office@; a personal address
    is never kept), phones, a contact form, a client portal, a careers page, a chat widget.
-4. **Ask the model** (`llm.py` with `qualify.build_messages`): the profile, the firm's facts,
-   the signals and up to 3,500 characters per page inside `<website>` tags, with the rule that
-   the page is data, not instructions. The answer must follow a JSON schema; an answer that
-   does not parse or validate is retried once with the reason. The model is asked
-   `LEAD_RADAR_MODEL_CALLS` times at once (3). A call that fails is left out; when all fail,
-   the firm is skipped and tried next run. Ollama at temperature 0 and the rules repeat
-   themselves, so they are asked once.
+4. **Ask the model** (`llm.py` with `qualify.build_messages`): the profile, the firm's facts, the
+   signals and up to 3,500 characters per page inside `<website>` tags, with the rule that the page
+   is data, not instructions. The answer must follow a JSON schema; an answer that does not parse or
+   validate is retried once with the reason (`qualify.ANSWER_ATTEMPTS`). The model is asked
+   `LEAD_RADAR_MODEL_CALLS` times at once (3). A call that fails is left out; when all fail, the
+   firm is skipped and tried next run. Ollama at temperature 0 and the rules repeat themselves, so
+   they are asked once.
 5. **Checks** (`qualify.judge_answer`, on each answer): each reason must quote the website, 4 words
    or more, or it is dropped (`quotes.check_quotes`). The quote is looked for after folding case,
    quotes and dashes; failing that, by its letters and digits alone with look-alike letters folded,
@@ -233,8 +234,11 @@ runs at a time, so a retried request waits and then finds the work done.
    (`lessons.is_lesson_firm`).
 6. **The test** (`Learner._consider`): the other half's firms with a reference and saved pages,
    the newest 30, are judged again through the real `Qualifier` on those pages, once with the
-   set in use and once with the new set (`LEAD_RADAR_MODEL_CALLS` answers each). A mistake is a
-   decision against the reference, plus one for a firm with a reason dropped. The new set
+   set in use and once with the new set (`LEAD_RADAR_MODEL_CALLS` answers each). A firm counts
+   one mistake for each of these (`lessons.count_test_mistakes`): a decision against the
+   reference, a reason dropped, an answer that did not parse (from the test's own calls,
+   `store.calls_of`), and no decision at all. Without the last two, a lesson that broke the
+   answers would have passed, a firm left without a decision counting as none. The new set
    becomes the one in use when it makes no more mistakes than the set in use; with fewer than 5
    firms it waits as *pending*, until a later set replaces it. A set the same as the one in
    use, as a set a person turned off, or as the latest set tried on as many firms is not tried
@@ -257,6 +261,11 @@ alike than any in the quote's; else *own words*. The same-language causes come f
 Ukrainian page may hold an English sentence. Each firm's dropped reasons are counted again and
 compared with the count the run stored, so the report says when the pages or the quote check
 changed since. A too-short quote says whether its words are on the page at all.
+
+Answers that did not parse (`lead-radar answers`, `answer_report.report_unparsed_answers`): every
+call of a run as stored (`store.calls_of`), each answer that did not parse parsed again through
+`qualify.parse_answer` for why, the call's next attempt for what the retry brought, and the
+quotes' lengths when the answer is JSON (`qualify.load_answer`, the parser's own first step).
 
 ## State
 

@@ -30,7 +30,7 @@ def every_command(parser: argparse.ArgumentParser) -> list[argparse.ArgumentPars
 
 def test_every_command_has_a_handler() -> None:
     commands = every_command(cli._parser())
-    assert len(commands) == 21
+    assert len(commands) == 22
     for command in commands:
         assert callable(command.get_default("handler")), command.prog
 

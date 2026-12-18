@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
 from lead_radar.config import Settings
@@ -55,6 +56,16 @@ log = logging.getLogger(__name__)
 # A reviewer that reasons at length needs longer per firm than a run allows.
 REVIEW_FIRM_TIMEOUT_S = 300.0
 TEST_FIRM_LIMIT = 30  # the newest firms with a reference, so a test stays cheap
+
+
+@dataclass(frozen=True, slots=True)
+class _OnPages:
+    """Firms judged on their saved pages: the decisions in the order the pages were given, each
+    firm's cost, and the firms with an answer that did not parse."""
+
+    results: list[LeadResult]
+    costs: dict[str, float]
+    unparsed: frozenset[str]
 
 
 class Learner:
@@ -188,7 +199,7 @@ class Learner:
         if not keys:
             return 0, 0, 0.0
         chosen = [pages[key] for key in keys]
-        results, costs = await self._judge_on_pages(
+        judged = await self._judge_on_pages(
             profile,
             chosen,
             model=self._reviewer,
@@ -198,7 +209,7 @@ class Learner:
         )
         now = self._clock()
         decided_by_reviewer = 0
-        for snapshot, result in zip(chosen, results, strict=True):
+        for snapshot, result in zip(chosen, judged.results, strict=True):
             if result.status == "skipped":
                 log.warning("review key=%s gave no decision: %s", snapshot.key, result.reason)
                 continue
@@ -209,12 +220,12 @@ class Learner:
                     key=snapshot.key,
                     model=self._reviewer.name,
                     result=result,
-                    cost_usd=costs[snapshot.key],
+                    cost_usd=judged.costs[snapshot.key],
                     reviewed_at=now,
                 )
             )
             decided_by_reviewer += 1
-        return decided_by_reviewer, len(chosen) - decided_by_reviewer, sum(costs.values())
+        return decided_by_reviewer, len(chosen) - decided_by_reviewer, sum(judged.costs.values())
 
     def _references(self, profile: Profile) -> dict[str, Reference]:
         return references(
@@ -287,7 +298,7 @@ class Learner:
         else:
             counts = []
             for lessons in (in_use, tuple(drawn)):
-                results, costs = await self._judge_on_pages(
+                judged = await self._judge_on_pages(
                     profile,
                     [pages for pages, _ in tests],
                     model=self._model,
@@ -295,9 +306,9 @@ class Learner:
                     calls=self._settings.model_calls,
                     firm_timeout_s=self._settings.firm_timeout_s,
                 )
-                cost += sum(costs.values())
-                pairs = zip(results, (reference for _, reference in tests), strict=True)
-                counts.append(count_test_mistakes(pairs))
+                cost += sum(judged.costs.values())
+                pairs = zip(judged.results, (reference for _, reference in tests), strict=True)
+                counts.append(count_test_mistakes(pairs, unparsed=judged.unparsed))
             test = judge_test(firms=len(tests), mistakes_in_use=counts[0], mistakes_new=counts[1])
             status = "active" if test.kept else "not kept"
         saved = self._records.save_lesson_set(
@@ -314,9 +325,9 @@ class Learner:
         lessons: Sequence[Lesson],
         calls: int,
         firm_timeout_s: float,
-    ) -> tuple[list[LeadResult], dict[str, float]]:
+    ) -> _OnPages:
         """Decisions about firms on their saved pages, with the lessons given and nothing else
-        from before; and each firm's cost."""
+        from before."""
         run_id = "learning"
         store = SqliteStore.open(":memory:")
         try:
@@ -339,9 +350,12 @@ class Learner:
             costs = {
                 snapshot.key: store.run_cost(run_id, snapshot.key)[2] for snapshot in snapshots
             }
+            unparsed = frozenset(
+                call.key for call in store.calls_of(run_id) if call.outcome == "invalid"
+            )
         finally:
             store.close()
-        return results, costs
+        return _OnPages(results, costs, unparsed)
 
 
 def _texts(lessons: Sequence[Lesson]) -> list[str]:

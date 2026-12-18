@@ -140,6 +140,43 @@ class Clipper:
         return replace(reply, text=json.dumps(data, ensure_ascii=False), model=self.name)
 
 
+class Fumbler(Pupil):
+    """The pupil, whose first answer to a call breaks the schema when it is given lessons, as a
+    model asked for a whole sentence that quotes a whole passage does; its retry is right."""
+
+    async def assess(
+        self,
+        dossier: Dossier,
+        profile: Profile,
+        problem: str | None = None,
+        lessons: Lessons | None = None,
+    ) -> ModelReply:
+        reply = await super().assess(dossier, profile, problem, lessons)
+        if lessons is None or problem is not None:
+            return reply
+        return replace(reply, text=off_schema(reply.text))
+
+
+class Mute(Pupil):
+    """The pupil, whose every answer breaks the schema when it is given lessons."""
+
+    async def assess(
+        self,
+        dossier: Dossier,
+        profile: Profile,
+        problem: str | None = None,
+        lessons: Lessons | None = None,
+    ) -> ModelReply:
+        reply = await super().assess(dossier, profile, problem, lessons)
+        return reply if lessons is None else replace(reply, text=off_schema(reply.text))
+
+
+def off_schema(answer: str) -> str:
+    data = json.loads(answer)
+    del data["fit_score"]
+    return json.dumps(data, ensure_ascii=False)
+
+
 def no_fit(answer: str) -> str:
     data = json.loads(answer)
     data.update(fits_profile=False, fit_score=30)
@@ -216,6 +253,32 @@ async def test_a_lesson_that_fixes_mistakes_on_other_firms_is_kept(
     assert report.test_cost_usd == pytest.approx(0.012)
     assert run.active_lessons(PROFILE) == Lessons(in_use.id, (in_use.lessons[0].text,))
     assert report.text.startswith("<b>Lead radar learning</b> · automation-agency")
+
+
+@pytest.mark.parametrize(
+    ("model", "mistakes_new"),
+    [
+        # each of the six test firms: an answer that did not parse, then a right decision
+        pytest.param(Fumbler(), 6, id="answers that break the schema"),
+        # each: an answer that did not parse, twice, so no decision
+        pytest.param(Mute(), 12, id="no decision at all"),
+    ],
+)
+async def test_a_lesson_that_breaks_the_answers_is_not_used(
+    profiles: dict[str, Profile], run: SqliteStore, model: Pupil, mistakes_new: int
+) -> None:
+    # the lesson fixes the decision about auditplus.com.ua, as in the test above, but costs
+    # answers that do not parse
+    report = await learner(profiles, run, model=model, reviewer=Reviewer(ACCOUNTANT)).learn(learn())
+    assert report.lesson_status == "not kept"
+    [tried] = LearningStore(run).lesson_sets(PROFILE)
+    assert tried.test is not None
+    assert (tried.test.firms, tried.test.mistakes_in_use, tried.test.mistakes_new) == (
+        6,
+        1,
+        mistakes_new,
+    )
+    assert run.active_lessons(PROFILE) is None
 
 
 async def test_reasons_dropped_for_short_quotes_teach_the_lesson_about_short_quotes(

@@ -209,7 +209,7 @@ async def test_two_invalid_answers_skip_the_firm_without_storing_it(
         )
     ).results[0]
     assert lead.status == "skipped"
-    assert "invalid twice" in lead.reason
+    assert "no answer of the model parsed in 2 attempts" in lead.reason
     assert store.find("automation-agency", "auditplus.com.ua") is None
 
 

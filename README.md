@@ -95,7 +95,8 @@ LEAD_RADAR_MODEL=baseline LEAD_RADAR_REVIEWER=baseline LEAD_RADAR_DB_PATH=/tmp/d
 ```
 
 `LEAD_RADAR_DB_PATH=/tmp/demo.sqlite3 uv run lead-radar quotes` then says that no reason was
-dropped: the rules quote the pages exactly.
+dropped: the rules quote the pages exactly; `answers` in place of `quotes`, that every answer
+parsed.
 
 The firms of a city, straight from the map (the first time this downloads about 890 MB into
 `data/map/`):
@@ -407,8 +408,10 @@ Lessons: set 2 is in use now (on 7 firms its lessons were not drawn from: 2 mist
 6. **A test before use.** Firms fall into two halves by a hash of their key. Lessons come only
    from one half; the other half's firms with a reference (the newest 30) are judged again on
    their saved pages, once with the lessons in use and once with the new set. The new set is
-   used only if it makes no more mistakes there; a mistake is a decision against the reference,
-   or a reason the quote check dropped. With fewer than 5 such firms the set waits.
+   used only if it makes no more mistakes there. A firm counts once for each of these: a
+   decision against the reference, a reason the quote check dropped, an answer that did not
+   parse, and no decision at all. So a lesson that makes the model break the schema cannot pass
+   by fixing decisions. With fewer than 5 such firms the set waits.
 
 The decisions say which lessons they were made with: the prompt version becomes
 `qualify-v2+L3` for lesson set 3. Without lessons the prompt is exactly that of 0.5.0.
@@ -419,8 +422,8 @@ docker compose exec lead-radar lead-radar lessons
 
 lists the lesson sets, newest first, with their tests and where each lesson came from.
 `lessons off` stops the set in use, its check lessons with it; that set is not tried again, and
-the model goes without lessons until a new set passes its test. `learn` runs the step by hand for the latest run
-(`--run` for another, `--reviews 0` to skip the reviewer).
+the model goes without lessons until a new set passes its test. `learn` runs the step by hand
+for the latest run (`--run` for another, `--reviews 0` to skip the reviewer).
 
 | Setting in `.env` | Default | |
 |---|---|---|
@@ -472,6 +475,21 @@ was taken for changed words 3 times in 40, and of six words or more at most once
 says whether each firm's count of dropped reasons, counted again, is the run's: if not, its
 pages or the quote check changed since. On the live runs of 18 December, 26 of 30 dropped
 reasons were too short: headings and service names of 2 or 3 words.
+
+### Answers that did not parse
+
+An answer that breaks the schema is asked for again once, with the reason; when the retry fails
+too, the call is given up, and a firm with no answer at all gets no decision. The learning note
+counts them; to see each one,
+
+```
+docker compose exec lead-radar lead-radar answers
+```
+
+lists the latest run's answers that did not parse, or another run's with `--run`: why, what the
+retry brought, and how long each quote was. Each is parsed again, so the report also says when
+one parses now. On run n8n-59, after the lesson about short quotes asked for whole sentences, it
+showed a quote of 611 characters, past the schema's 500.
 
 ## Data and the rules it keeps
 
@@ -558,11 +576,13 @@ src/lead_radar/
   agreement.py     decisions against labels: precision, recall, differences (pure)
   labelling.py     the labels commands' work, between the store and the sheet
   quote_report.py  the quotes command: a run's answers and saved pages checked again, as text
+  answer_report.py the answers command: a run's answers that did not parse, parsed again
   lessons.py       references, mistakes, lessons and the test that keeps them (pure)
   learning.py      the learning step: stages, the reviewer, the test runs on saved pages
   evaluation.py    the eval on saved websites, and the labelled-firm eval on saved pages
   api.py, cli.py   the HTTP API for n8n, and the lead-radar command (cli_learning.py has the
-                   labels, learn, lessons and quotes commands; cli_common.py what they share)
+                   labels, learn, lessons, quotes and answers commands; cli_common.py what
+                   they share)
   wiring.py, config.py, airtable.py, n8n.py
   profiles/        automation-agency.yaml, recruiting-agency.yaml
 n8n/workflows/     Lead radar, Lead radar · notify, Lead radar · errors

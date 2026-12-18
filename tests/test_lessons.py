@@ -284,13 +284,25 @@ def test_lessons_come_from_the_lesson_half_once_each_up_to_the_limit() -> None:
     assert len(draw_lessons(many, checks=[])) == LESSON_LIMIT
 
 
-def test_a_test_counts_wrong_decisions_and_dropped_reasons() -> None:
-    pairs = [
-        (decision("a.ua"), ref("a.ua")),  # wrong
-        (decision("b.ua", unbacked=1), ref("b.ua", lead=True)),  # right, a reason dropped
-        (decision("c.ua", status="skipped"), ref("c.ua")),  # no decision
-    ]
-    assert count_test_mistakes(pairs) == 2
+@pytest.mark.parametrize(
+    ("firm", "reference", "unparsed", "mistakes"),
+    [
+        pytest.param(decision(), ref(lead=True), set(), 0, id="right"),
+        pytest.param(decision(), ref(), set(), 1, id="against the reference"),
+        pytest.param(decision(unbacked=1), ref(lead=True), set(), 1, id="a reason dropped"),
+        pytest.param(decision(), ref(lead=True), {"a.ua"}, 1, id="an answer did not parse"),
+        pytest.param(decision(), ref(lead=True), {"b.ua"}, 0, id="another firm's answer"),
+        pytest.param(decision(status="skipped"), ref(), set(), 1, id="no decision"),
+        pytest.param(
+            decision(status="skipped"), ref(), {"a.ua"}, 2, id="no decision, as no answer parsed"
+        ),
+        pytest.param(decision(unbacked=2), ref(), {"a.ua"}, 3, id="each way once"),
+    ],
+)
+def test_a_test_counts_each_way_a_firm_went_wrong(
+    firm: LeadResult, reference: Reference, unparsed: set[str], mistakes: int
+) -> None:
+    assert count_test_mistakes([(firm, reference)], unparsed=unparsed) == mistakes
 
 
 def test_a_new_set_is_kept_when_it_makes_no_more_mistakes() -> None:
