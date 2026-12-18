@@ -35,6 +35,7 @@ class DroppedReason:
     reason: str
     quote: str  # as the model wrote it
     problem: DropProblem
+    on_page: bool  # whether the quote is on a page, whatever its problem
     explanation: Explanation | None  # for a quote that is not on the site
 
 
@@ -143,6 +144,7 @@ def _dropped_reasons(
                     reason=reason.pain,
                     quote=reason.evidence,
                     problem=checked.problem,
+                    on_page=checked.on_page,
                     explanation=explanation,
                 )
             )
@@ -177,7 +179,8 @@ def _format_reason(number: int, reason: DroppedReason) -> list[str]:
     head = f"{number}. {reason.key}, answer {reason.call}: {_cause_label(reason)}"
     words = len(quote_as_checked(reason.quote).split())
     if reason.problem == "too short":
-        head += f" ({words} word(s); a quote needs at least {MIN_EVIDENCE_WORDS})"
+        where = "on the page" if reason.on_page else "not on the page either"
+        head += f" ({words} word(s); a quote needs at least {MIN_EVIDENCE_WORDS}; {where})"
     elif reason.problem == "repeated":
         head += " (an earlier reason of the answer has this quote)"
     lines = [head]
@@ -212,7 +215,7 @@ def _format_checks(report: QuoteReport) -> list[str]:
         )
         lines.append(
             f"For {len(report.recounts)} of {report.firms} firm(s) the count of dropped reasons "
-            f"differs from the run's, so their pages read differently now: {differing}."
+            f"differs from the run's: the pages or the quote check changed since: {differing}."
         )
     else:
         lines.append(

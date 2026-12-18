@@ -141,7 +141,7 @@ downloads a new one, so plan a live run before it.
 | Priority, Score | A from 80, B from 70, C from 60 |
 | Pitch, Why, Opener | the service to offer, the reasons with their quotes (in the site's own words) and page links, a first message |
 | Quote link | the first reason's page, opened at its quote: current browsers (Chrome, Edge, Brave, Firefox, Safari) scroll to it and highlight it |
-| Notes | what a person should know about the decision: a grade the margin kept, answers that split, a reason dropped for a quote not on the site |
+| Notes | what a person should know about the decision: a grade the margin kept, answers that split, reasons the quote check dropped and why |
 | Source, Checked | the OpenStreetMap object and the date of the check |
 | Stage | yours: New, Contacted, Meeting, Not interested, Not a fit. The workflow never writes it; after each run it reads Meeting and Not a fit back for [learning](#learning-from-mistakes) |
 
@@ -393,9 +393,11 @@ Lessons: set 2 is in use now (on 7 firms its lessons were not drawn from: 2 mist
 3. **References.** Each firm's reference is a person's label if there is one, else the
    agency's Stage, else the reviewer's latest decision. The run's decisions are counted
    against them.
-4. **Checks code can prove.** When 15% of the run's firms had a reason dropped because its quote
-   is not on the site, or 5% of the model's answers did not parse, a fixed lesson about it is
-   added.
+4. **Checks code can prove.** When 15% of the run's firms had a reason dropped by the quote
+   check, a fixed lesson for each way their quotes failed: a quote under 4 words (quote a
+   sentence of 4 to 30 words that shows the reason, or leave the reason out), a quote not on the
+   site (copy it exactly), or the quote of an earlier reason again. When 5% of the model's
+   answers did not parse, a lesson about the schema.
 5. **Lessons.** Each mistake becomes one line for the model's prompt, written by code from fixed
    facts: the kind of firm, what the model decided (score, size, fit), and what the reference
    found. Nothing from a website or from a model's text reaches the prompt this way. At most 8,
@@ -404,7 +406,7 @@ Lessons: set 2 is in use now (on 7 firms its lessons were not drawn from: 2 mist
    from one half; the other half's firms with a reference (the newest 30) are judged again on
    their saved pages, once with the lessons in use and once with the new set. The new set is
    used only if it makes no more mistakes there; a mistake is a decision against the reference,
-   or a reason dropped for a quote not on the site. With fewer than 5 such firms the set waits.
+   or a reason the quote check dropped. With fewer than 5 such firms the set waits.
 
 The decisions say which lessons they were made with: the prompt version becomes
 `qualify-v2+L3` for lesson set 3. Without lessons the prompt is exactly that of 0.5.0.
@@ -433,9 +435,13 @@ set is drawn, asks `gpt-6-luna` about up to 30 firms twice: at most about $0.10.
 
 ### Why reasons are dropped
 
-A reason stays only if its quote is on a page the model saw, word for word (case, quote marks,
-dashes and spacing aside). The learning note counts the firms that had a reason dropped; to see
-why,
+A reason stays only if its quote has 4 words or more and is on a page the model saw. The quote
+is looked for as written, with case, quote marks and dashes folded; failing that, by its letters
+and digits alone, from the start of a word on the page to the end of one. So another space or
+mark between the words, a list's bullets, or a Latin letter for a Cyrillic one does not drop a
+quote, and the site's own wording is what is kept. A dropped reason records why: its quote is
+*too short*, *not on the site*, or an earlier reason's again (*repeated*). The learning note
+counts them by cause; to see each one,
 
 ```
 docker compose exec lead-radar lead-radar quotes
@@ -443,28 +449,27 @@ docker compose exec lead-radar lead-radar quotes
 
 lists the latest run's dropped reasons, or another run's with `--run` while its pages are saved
 (the latest 5 runs). It reads the saved pages again and makes no model call, so it costs nothing.
-Each quote stands beside the closest text on the pages, with how alike the two are and a likely
-cause, the first of these that fits:
+A quote not on the site stands beside the closest text on the pages, with how alike the two are
+and a likely cause, the first of these that fits:
 
 | Cause | What the pages show | Points to |
 |---|---|---|
-| look-alike characters | the same words in characters that look alike: a Latin letter for a Cyrillic one, another dash, an invisible mark | the check: fold those characters |
-| spacing or punctuation | the same letters, with other spaces or marks between them | the check: compare letters only |
 | joined | the quote's words in pieces from different places | the model: one passage per quote |
 | words left out | every word in one passage, with more words between them | the model: copy the passage whole |
 | changed words | a near copy, with words changed, added or in another form | the model, or a check that takes near copies |
 | another language | pages in another language, or a page in another language clearly closer | the model: quote in the page's language |
 | own words | no near copy: the model put it in its own words or made it up | the model |
 
-A quote of fewer than 4 words is *too short*, and one that an earlier reason of the same answer
-already gave is *repeated*. Likeness is measured character by character. On three full pages, the
-closest text to an unrelated quote from another firm's site is 0.4 to 0.5 alike (up to 0.81 for
-four words), and a near copy is 0.88 or more, so below 0.85 likeness alone is not taken as a
-cause; the text is shown either way. On quotes made from the eval sites (40 of each kind and
-length, 4 to 30 words), joined quotes and quotes with words left out got their cause every time
-and near copies 37 to 40 times; an unrelated quote of four words was taken for changed words 3
-times in 40, and of six words or more at most once. The last line says whether each firm's count
-of dropped reasons, counted again, is the run's: if not, its pages no longer read as they did.
+A *too short* quote says whether its words are on the page. Likeness is measured character by
+character. On three full pages, the closest text to an unrelated quote from another firm's site
+is 0.4 to 0.5 alike (up to 0.81 for four words), and a near copy is 0.88 or more, so below 0.85
+likeness alone is not taken as a cause; the text is shown either way. On quotes made from the
+eval sites (40 of each kind and length, 4 to 30 words), joined quotes and quotes with words left
+out got their cause every time and near copies 37 to 40 times; an unrelated quote of four words
+was taken for changed words 3 times in 40, and of six words or more at most once. The last line
+says whether each firm's count of dropped reasons, counted again, is the run's: if not, its
+pages or the quote check changed since. On the live runs of 18 December, 26 of 30 dropped
+reasons were too short: headings and service names of 2 or 3 words.
 
 ## Data and the rules it keeps
 
@@ -534,7 +539,7 @@ src/lead_radar/
   contracts.py     shared types: candidate, signals, the model's answer, the result, the profile
   signals.py       HTML to visible text and facts (pure)
   qualify.py       the prompt, the checks on the answer, the score and the decision (pure)
-  quotes.py        the quote check: a reason stays when its quote is on the site (pure)
+  quotes.py        the quote check: which reasons stay, and why the rest were dropped (pure)
   quote_causes.py  why a quote is not on the site: the closest text and the cause (pure)
   osm.py           the area from its boundary, inside or not, map objects to firms (pure)
   osm_extract.py   the map file: download, weekly refresh, the pyosmium passes, saved scans

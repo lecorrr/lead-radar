@@ -2,12 +2,10 @@
 likely cause. Pure: no I/O.
 
 `lead-radar quotes` (quote_report.py) shows this for each reason a run dropped, so that a lesson
-or a fix in code goes after the actual cause. The causes are tried in this order, the ones code
-could fix first:
+or a fix in code goes after the actual cause. A quote whose words are on a page in look-alike
+characters, or with other spaces or marks between them, is kept by the check itself
+(quotes.py). The causes of the rest are tried in this order:
 
-- look-alike characters: the words are on a page, written with characters that look the same
-  (a Latin letter for a Cyrillic one, another dash or quote mark, an invisible mark);
-- spacing or punctuation: the letters are on a page, with other spaces or punctuation between;
 - joined: the quote's words are on the pages, but in pieces from different places;
 - words left out: every word of the quote is in one passage, which has more words between them;
 - changed words: one passage is a near copy of the quote, with words changed, added or in
@@ -36,12 +34,9 @@ from difflib import SequenceMatcher
 from typing import Literal
 
 from lead_radar.contracts import PageText
-from lead_radar.quotes import CheckedPage, checked_pages, quote_as_checked
-from lead_radar.signals import collapse
+from lead_radar.quotes import CheckedPage, FoldedPage, checked_pages, fold, quote_as_checked
 
 Cause = Literal[
-    "look-alike characters",
-    "spacing or punctuation",
     "joined",
     "words left out",
     "changed words",
@@ -60,21 +55,6 @@ TRANSLATED_MARGIN = 0.1  # ...when it is this much more alike than any text in t
 CHANGED = "a passage is close, with words changed or added"
 OWN_WORDS = "no passage is a near copy: the model put it in its own words or made it up"
 
-# Characters that look alike or vanish on screen, folded after the check's own normalizing:
-# Latin letters that look like Cyrillic ones (after casefolding), other dashes and quote marks,
-# "ё" (often written "е") and invisible marks.
-_LOOK_ALIKE = str.maketrans(
-    {
-        "a": "а", "b": "в", "c": "с", "e": "е", "h": "н", "i": "і", "k": "к", "m": "м",
-        "o": "о", "p": "р", "t": "т", "x": "х", "y": "у", "\u00ef": "ї", "\u00eb": "е",
-        "ё": "е",
-        "\u2010": "-", "\u2012": "-", "\u2015": "-", "\u2212": "-",
-        "\u2039": "'", "\u203a": "'", "\u201a": "'", "\u201b": "'", "\u2032": "'",
-        "\u02b9": "'", "\u2033": '"', "\u2026": "...",
-        "\u00ad": None, "\u200b": None, "\u200c": None, "\u200d": None, "\u2060": None,
-        "\ufeff": None,
-    }
-)  # fmt: skip
 _UKRAINIAN_ONLY = frozenset("іїєґ")
 _RUSSIAN_ONLY = frozenset("ыэъё")
 _WORD = re.compile(r"\S+")
@@ -98,15 +78,11 @@ class Explanation:
 
 def explain(evidence: str, texts: Sequence[PageText]) -> Explanation:
     """Why the quote is not on any of the pages: the first cause that fits, with the text that
-    shows it. For a quote the check dropped as not on the site: one that is on a page comes back
-    as look-alike characters, the first cause tried."""
+    shows it. For a quote the check dropped as not on the site."""
     quote = quote_as_checked(evidence)
     pages = checked_pages(texts)
-    forms = [_Form.of(page) for page in pages]
-    folded_quote = _fold(quote)
-    found = _written_otherwise(quote, folded_quote, pages, forms)
-    if found is not None:
-        return found
+    forms = [FoldedPage.of(page) for page in pages]
+    folded_quote = fold(quote)
     pieced = _explain_by_pieces(folded_quote, forms)
     if pieced is not None:
         return pieced
@@ -118,83 +94,8 @@ def explain(evidence: str, texts: Sequence[PageText]) -> Explanation:
     return _translated(quote, pages, closest) or Explanation("own words", OWN_WORDS, shown)
 
 
-def _written_otherwise(
-    quote: str, folded_quote: str, pages: Sequence[CheckedPage], forms: Sequence[_Form]
-) -> Explanation | None:
-    """The quote's words on a page in look-alike characters, or its letters with other spaces
-    or punctuation between them; None when neither."""
-    found = _find(folded_quote, forms)
-    if found is not None:
-        detail = "the page has these words in look-alike characters"
-        return Explanation("look-alike characters", detail, (found,))
-    letters = [_Form.of(page, letters_only=True) for page in pages]
-    found = _find(_fold(quote, letters_only=True), letters, folded_quote)
-    if found is not None:
-        detail = "the page has these letters with other spaces or marks"
-        return Explanation("spacing or punctuation", detail, (found,))
-    return None
-
-
 def _likeness(passage: Passage | None) -> float:
     return 0.0 if passage is None or passage.alike is None else passage.alike
-
-
-# --- the same words, other characters ---------------------------------------------------------
-
-
-@dataclass(frozen=True, slots=True)
-class _Form:
-    """A page's normalized text folded for a looser comparison, with the index in the page's
-    own text of each of its characters."""
-
-    page: CheckedPage
-    text: str
-    offsets: tuple[int, ...]
-
-    @classmethod
-    def of(cls, page: CheckedPage, *, letters_only: bool = False) -> _Form:
-        text, offsets = _fold_with_offsets(page.normalized, page.offsets, letters_only)
-        return cls(page, text, offsets)
-
-    def wording(self, start: int, end: int) -> str:
-        """The page's own text for text[start:end]."""
-        return collapse(self.page.text[self.offsets[start] : self.offsets[end - 1] + 1])
-
-
-def _fold_with_offsets(
-    text: str, origins: Sequence[int], letters_only: bool
-) -> tuple[str, tuple[int, ...]]:
-    chars: list[str] = []
-    offsets: list[int] = []
-    for char, origin in zip(text, origins, strict=True):
-        for folded in char.translate(_LOOK_ALIKE):
-            if letters_only and not folded.isalnum():
-                continue
-            if folded == " " and (not chars or chars[-1] == " "):
-                continue  # a removed invisible mark leaves no double space
-            chars.append(folded)
-            offsets.append(origin)
-    while chars and chars[-1] == " ":
-        chars.pop()
-        offsets.pop()
-    return "".join(chars), tuple(offsets)
-
-
-def _fold(quote: str, *, letters_only: bool = False) -> str:
-    return _fold_with_offsets(quote, range(len(quote)), letters_only)[0]
-
-
-def _find(needle: str, forms: Sequence[_Form], folded_quote: str | None = None) -> Passage | None:
-    """The first page whose folded text has the folded quote, with the page's own wording."""
-    if not needle:
-        return None
-    for form in forms:
-        start = form.text.find(needle)
-        if start >= 0:
-            wording = form.wording(start, start + len(needle))
-            quote = needle if folded_quote is None else folded_quote
-            return Passage(form.page.url, wording, _alike(quote, _fold(quote_as_checked(wording))))
-    return None
 
 
 def _alike(first: str, second: str) -> float:
@@ -204,13 +105,13 @@ def _alike(first: str, second: str) -> float:
 # --- the closest text -------------------------------------------------------------------------
 
 
-def _closest(folded_quote: str, forms: Sequence[_Form]) -> Passage | None:
+def _closest(folded_quote: str, forms: Sequence[FoldedPage]) -> Passage | None:
     """The run of words on the pages most alike to the quote, character by character: the best
     window as long as the quote, then its ends moved a few words either way."""
     size = len(folded_quote.split())
     matcher = SequenceMatcher(None, autojunk=False)
     matcher.set_seq2(folded_quote)  # the matcher keeps what it learns about the quote
-    best: tuple[float, _Form, list[tuple[int, int]], int, int] | None = None
+    best: tuple[float, FoldedPage, list[tuple[int, int]], int, int] | None = None
     for form in forms:
         spans = [match.span() for match in _WORD.finditer(form.text)]
         floor = best[0] if best is not None else 0.0
@@ -367,12 +268,12 @@ def _tokens(text: str) -> tuple[tuple[str, ...], tuple[tuple[int, int], ...]]:
 class _Words:
     """A page's words, with where each is in its folded text."""
 
-    form: _Form
+    form: FoldedPage
     words: tuple[str, ...]
     spans: tuple[tuple[int, int], ...]
 
     @classmethod
-    def of(cls, form: _Form) -> _Words:
+    def of(cls, form: FoldedPage) -> _Words:
         return cls(form, *_tokens(form.text))
 
     def passage(self, first: int, end: int, folded_quote: str | None) -> Passage:
@@ -409,7 +310,7 @@ class _Group:
         return sum(piece.size for piece in self.pieces)
 
 
-def _explain_by_pieces(folded_quote: str, forms: Sequence[_Form]) -> Explanation | None:
+def _explain_by_pieces(folded_quote: str, forms: Sequence[FoldedPage]) -> Explanation | None:
     """Joined, words left out, or changed words, from the runs of the quote's words that the
     pages have; None when they do not settle it."""
     quote_words, _ = _tokens(folded_quote)

@@ -17,6 +17,7 @@ from lead_radar.contracts import (
     PageText,
     Profile,
     Signals,
+    Unbacked,
     describe_error,
 )
 from lead_radar.llm import BaselineModel, OllamaModel, OpenAIModel, openai_cost_usd
@@ -253,7 +254,7 @@ async def test_baseline_answers_in_the_schema_with_quotes_from_the_site(profile:
     assert answer.pitch == "document-intake"
     assert answer.fits_profile is True
     assert len(kept) == 2
-    assert dropped == 0
+    assert dropped == Unbacked()
     assert answer.fit_score == 74  # 45 + 12 per quoted sentence + 5 for no client portal
 
 

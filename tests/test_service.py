@@ -9,10 +9,12 @@ from pathlib import Path
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from lead_radar.contracts import (
     Dossier,
     Label,
+    LeadResult,
     Lesson,
     Lessons,
     ModelError,
@@ -20,6 +22,7 @@ from lead_radar.contracts import (
     Profile,
     QualifyRequest,
     Site,
+    Unbacked,
 )
 from lead_radar.learning_store import LearningStore
 from lead_radar.llm import BaselineModel
@@ -150,7 +153,7 @@ async def test_quotes_not_on_the_site_and_bad_openers_are_flagged(
     ).results[0]
     assert lead.status == "qualified"
     assert len(lead.pains) == 1
-    assert "1 reason(s) dropped" in lead.flags[0]
+    assert lead.flags[0] == "1 reason(s) dropped: 1 quote(s) not on the site"
     assert lead.flags[1] == "opener replaced: it had a link"
 
 
@@ -743,17 +746,33 @@ async def test_a_decision_keeps_the_fit_and_the_reasons_dropped_in_all_answers(
     profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
 ) -> None:
     invented = {"pain": "invented", "evidence": "ми обробляємо мільйон документів на день"}
+    heading = {"pain": "a heading", "evidence": "первинні документи"}
     model = ScriptedModel(
         answer(pains=[*GOOD_ANSWER["pains"], invented]),  # type: ignore[list-item]
-        answer(fits_profile=False, fit_score=40),
+        answer(fits_profile=False, fit_score=40, pains=[*GOOD_ANSWER["pains"], heading]),  # type: ignore[list-item]
         answer(pains=[*GOOD_ANSWER["pains"], invented, invented]),  # type: ignore[list-item]
     )
     qualifier = make_qualifier(profiles, reader, store, model=model, model_calls=3)
     (result,) = (await qualifier.qualify(request(make_candidate()))).results
-    assert (result.fits_profile, result.unbacked) == (True, 3)
+    why = Unbacked(too_short=1, not_on_site=3)
+    assert (result.fits_profile, result.unbacked, result.unbacked_by) == (True, 4, why)
+    # the flag is about the answer the result shows, as its reasons are
+    assert result.flags[0] == "1 reason(s) dropped: 1 quote(s) not on the site"
     stored = store.check("run-1", "automation-agency", result.key)
     assert stored is not None
-    assert (stored.fits_profile, stored.unbacked) == (True, 3)
+    assert (stored.fits_profile, stored.unbacked, stored.unbacked_by) == (True, 4, why)
+    # a result stored before 0.6.3 kept only the count
+    older = LeadResult.model_validate_json(stored.model_dump_json(exclude={"unbacked_by"}))
+    assert (older.unbacked, older.unbacked_by) == (4, None)
+
+
+def test_the_reasons_dropped_by_why_must_add_up_to_their_count() -> None:
+    fields = {"key": "f.ua", "source_id": "node/1", "name": "F", "category": "c"}
+    with pytest.raises(ValidationError, match="adds up to 1, not unbacked 2"):
+        LeadResult(
+            **fields, status="rejected", reason="x", checked_at=NOW,  # type: ignore[arg-type]
+            unbacked=2, unbacked_by=Unbacked(too_short=1),
+        )  # fmt: skip
 
 
 async def test_a_rule_decision_says_nothing_about_the_fit(

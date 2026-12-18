@@ -13,12 +13,15 @@ from lead_radar.contracts import (
     LessonTest,
     Outcome,
     Review,
+    Unbacked,
 )
 from lead_radar.lessons import (
     ANSWER_LESSON,
     LESSON_LIMIT,
     MIN_TEST_FIRMS,
     QUOTE_LESSON,
+    REPEATED_QUOTE_LESSON,
+    SHORT_QUOTE_LESSON,
     Mistake,
     Reference,
     check_lessons,
@@ -189,20 +192,36 @@ def test_a_kind_that_starts_with_a_vowel_takes_an() -> None:
 @pytest.mark.parametrize(
     ("counts", "expected"),
     [
-        ({"firms": 20, "dropped": 3, "answers": 60, "invalid": 3}, [QUOTE_LESSON, ANSWER_LESSON]),
-        ({"firms": 20, "dropped": 2, "answers": 60, "invalid": 2}, []),
-        ({"firms": 0, "dropped": 0, "answers": 0, "invalid": 0}, []),
+        (
+            (3, Unbacked(too_short=4, not_on_site=1), 3),
+            [SHORT_QUOTE_LESSON, QUOTE_LESSON, ANSWER_LESSON],
+        ),
+        ((3, Unbacked(too_short=5), 0), [SHORT_QUOTE_LESSON]),
+        ((3, Unbacked(repeated=1), 0), [REPEATED_QUOTE_LESSON]),
+        ((2, Unbacked(too_short=2), 2), []),
+        # reasons dropped in checks before 0.6.3 did not record why: no lesson guesses it
+        ((3, Unbacked(), 0), []),
     ],
 )
-def test_the_code_checks_add_their_lesson_past_a_share(
-    counts: dict[str, int], expected: list[str]
+def test_the_code_checks_add_a_lesson_for_each_way_quotes_failed_past_a_share(
+    counts: tuple[int, Unbacked, int], expected: list[str]
 ) -> None:
-    assert [lesson.text for lesson in check_lessons(**counts)] == expected
+    dropped_firms, dropped, invalid = counts
+    lessons = check_lessons(
+        firms=20, dropped_firms=dropped_firms, dropped=dropped, answers=60, invalid=invalid
+    )
+    assert [lesson.text for lesson in lessons] == expected
+
+
+def test_no_firms_no_check_lessons() -> None:
+    assert check_lessons(firms=0, dropped_firms=0, dropped=Unbacked(), answers=0, invalid=0) == []
 
 
 def test_lessons_come_from_the_lesson_half_once_each_up_to_the_limit() -> None:
     found = [Mistake(decision(key), ref(key, size="solo")) for key in (*TEST_KEYS, *LESSON_KEYS)]
-    checks = check_lessons(firms=10, dropped=5, answers=10, invalid=0)
+    checks = check_lessons(
+        firms=10, dropped_firms=5, dropped=Unbacked(not_on_site=5), answers=10, invalid=0
+    )
     drawn = draw_lessons(found, checks=checks)
     # the three lesson firms make the same text, so one lesson stands for them
     assert [lesson.source for lesson in drawn] == ["check", "review"]
@@ -263,7 +282,8 @@ def report(**fields: object) -> LearnReport:
         "run_id": "n8n-9", "profile": "automation-agency", "reviewed": 4, "review_failures": 0,
         "review_model": "openai:gpt-6.2-sol", "review_cost_usd": 0.0812, "outcomes": 2,
         "references": 9, "agreed": 7, "false_leads": 1, "missed_leads": 1, "dropped_quotes": 2,
-        "invalid_answers": 0, "lesson_set": 3, "lesson_status": "active",
+        "dropped_reasons": {"too_short": 3, "not_on_site": 1}, "invalid_answers": 0,
+        "lesson_set": 3, "lesson_status": "active",
         "test": TEST_WHY,
         "test_cost_usd": 0.012, "text": "",
     }  # fmt: skip
@@ -278,11 +298,19 @@ def test_the_note_says_what_was_reviewed_compared_and_learned() -> None:
         "Airtable: 2 lead(s) with a Stage.",
         "This run against the references: 7 of 9 alike; 1 qualified that are not leads, "
         "1 leads rejected.",
-        "Code checks: 2 firm(s) with a reason dropped (quote not on the site), 0 answer(s) that "
-        "did not parse.",
+        "Code checks: 2 firm(s) with a reason dropped (3 quote(s) under 4 words, 1 quote(s) not "
+        "on the site), 0 answer(s) that did not parse.",
         "Lessons: set 3 is in use now (on 6 firms its lessons were not drawn from: 1 mistake(s), "
         "2 with the lessons in use, $0.01).",
     ]
+
+
+def test_the_note_says_when_a_run_was_checked_before_the_causes_were_recorded() -> None:
+    old = report(dropped_reasons={}, dropped_unrecorded=5)
+    assert (
+        "Code checks: 2 firm(s) with a reason dropped (5 checked before 0.6.3, why not "
+        "recorded), 0 answer(s) that did not parse."
+    ) in learning_note(old).splitlines()
 
 
 @pytest.mark.parametrize(
@@ -316,7 +344,7 @@ def test_lesson_sets_are_listed_with_their_tests_and_sources() -> None:
         "set 2 in use, drawn 2026-12-05 after run n8n-9; on 6 firms: 1 mistake(s), 2 with the "
         "lessons in use"
     )
-    assert lines[1].startswith("  [check] Quotes:")
+    assert lines[1].startswith("  [check] Quotes, for every firm:")
     assert lines[2] == "  [review a.ua n8n-9] A law firm: ..."
     assert lines[3] == "set 1 replaced, drawn 2026-12-05 after run n8n-8"
     assert format_lesson_sets([]).startswith("no lesson sets yet")

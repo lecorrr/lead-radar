@@ -27,6 +27,7 @@ from lead_radar.contracts import (
     Profile,
     Review,
     Snapshot,
+    Unbacked,
 )
 from lead_radar.learning_store import LearningStore
 from lead_radar.lessons import (
@@ -112,7 +113,16 @@ class Learner:
         answers, invalid = self._store.answer_counts(request.run_id)
         judged = [decision for decision in decided if decision.model_scores]
         dropped = sum(1 for decision in judged if decision.unbacked > 0)
-        checks = check_lessons(firms=len(judged), dropped=dropped, answers=answers, invalid=invalid)
+        recorded = [decision.unbacked_by for decision in judged if decision.unbacked_by is not None]
+        dropped_reasons = sum(recorded, Unbacked())
+        unrecorded = sum(decision.unbacked for decision in judged if decision.unbacked_by is None)
+        checks = check_lessons(
+            firms=len(judged),
+            dropped_firms=dropped,
+            dropped=dropped_reasons,
+            answers=answers,
+            invalid=invalid,
+        )
         drawn = draw_lessons(mistakes(self._decisions(profile, found)), checks=checks)
         new_set, test_cost = await self._consider(profile, request.run_id, drawn, found, now)
         report = LearnReport(
@@ -128,6 +138,8 @@ class Learner:
             false_leads=counted.false_leads,
             missed_leads=counted.missed_leads,
             dropped_quotes=dropped,
+            dropped_reasons=dropped_reasons,
+            dropped_unrecorded=unrecorded,
             invalid_answers=invalid,
             lesson_set=None if new_set is None else new_set.id,
             lesson_status=None if new_set is None else new_set.status,

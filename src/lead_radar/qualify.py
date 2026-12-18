@@ -30,6 +30,7 @@ from lead_radar.contracts import (
     Scoring,
     Signals,
     Status,
+    Unbacked,
 )
 from lead_radar.quotes import ground_pains
 from lead_radar.signals import collapse, is_generic_mailbox
@@ -326,7 +327,7 @@ class Judged:
 
     assessment: Assessment
     pains: list[Pain]
-    unbacked: int  # reasons left out: their quote is not on the website
+    unbacked: Unbacked  # reasons the quote check left out, by why
     pitch: Pitch | None
     score: int
     holds: bool

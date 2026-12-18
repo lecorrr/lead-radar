@@ -35,7 +35,7 @@ The service is one flat package, `src/lead_radar/`, about 4,000 statements.
 | `contracts.py` | The shared types: candidate, request and response, page, signals, the model's answer, the profile; the two error types the adapters raise | pydantic |
 | `signals.py` | **Logic.** HTML to visible text, links worth following, role mailboxes, phones, contact form, client portal, careers page, chat widget, language | contracts, bs4 |
 | `qualify.py` | **Logic.** Website address checks, the prompt (versioned) and its JSON schema, which parts of each answer survive (pitch, opener; quotes through `quotes.py`), each answer's score, the decision from all of them and the grade margin | contracts, signals, quotes |
-| `quotes.py` | **Logic.** The quote check: a reason stays when its quote is on a page the model saw, with each dropped reason's problem; the kept quote in the site's wording and a link to it | contracts, signals |
+| `quotes.py` | **Logic.** The quote check: a reason stays when its quote is on a page the model saw, as written or by its letters alone; why each dropped reason was dropped; the kept quote in the site's wording and a link to it | contracts, signals |
 | `quote_causes.py` | **Logic.** Why a quote is not on the pages: the closest text and a likely cause | contracts, quotes, signals |
 | `osm.py` | **Logic.** An area from its boundary ways (joined end to end into rings), inside or not (even-odd over all rings), map objects to candidates | contracts |
 | `osm_extract.py` | The map file: download with the .md5 check, weekly refresh, the old copy kept when a refresh fails; five filtered pyosmium passes; one search at a time, with saved scans | contracts, osm, httpx, osmium |
@@ -137,14 +137,17 @@ wiring.
    `LEAD_RADAR_MODEL_CALLS` times at once (3). A call that fails is left out; when all fail,
    the firm is skipped and tried next run. Ollama at temperature 0 and the rules repeat
    themselves, so they are asked once.
-5. **Checks** (`qualify.judge_answer`, on each answer): each reason must quote the website word
-   for word (4 words or more, compared after folding case, quotes and dashes), or it is
-   dropped. A kept quote is stored as the site words it, and with a link that opens the page
-   at it (a text fragment, `#:~:text=`). The pitch must be one the profile offers. An opener with a link, an email, a phone
-   number, a price or more than 400 characters is replaced with the profile's stock text in
-   the site's language. Each of these is a flag. The profile's stock texts (`opener_fallback`:
-   uk, ru, en) are also the languages the prompt lets an opener use, and the order sites are
-   asked in; a site in another language gets an English opener.
+5. **Checks** (`qualify.judge_answer`, on each answer): each reason must quote the website, 4 words
+   or more, or it is dropped (`quotes.check_quotes`). The quote is looked for after folding case,
+   quotes and dashes; failing that, by its letters and digits alone with look-alike letters folded,
+   from the start of a word on the page to the end of one. A dropped reason records why: too short,
+   not on the site, or an earlier reason's quote again (`LeadResult.unbacked_by`; results stored
+   before 0.6.3 keep only the count). A kept quote is stored as the site words it, and with a link
+   that opens the page at it (a text fragment, `#:~:text=`). The pitch must be one the profile
+   offers. An opener with a link, an email, a phone number, a price or more than 400 characters is
+   replaced with the profile's stock text in the site's language. Each of these is a flag. The
+   profile's stock texts (`opener_fallback`: uk, ru, en) are also the languages the prompt lets an
+   opener use, and the order sites are asked in; a site in another language gets an English opener.
 6. **Decision** (`qualify.combine`, code, not the model): each answer's score = the model's
    fit + the profile's adjustment for the firm's size − a penalty when there is no way to
    contact it. The careers page and the client portal are in the model's prompt, so the score
@@ -216,8 +219,10 @@ runs at a time, so a retried request waits and then finds the work done.
    that run's decision; a stage is compared with the firm's latest decision.
 4. **The note's counts** (`lessons.tally`): the run's decisions against their references, and
    the code's own checks: firms with a reason dropped, answers that did not parse.
-5. **Lessons** (`lessons.draw_lessons`, `lesson_from`): the code checks' fixed lessons when
-   their share passes 15% (dropped reasons) or 5% (unparsed answers), then one line per
+5. **Lessons** (`lessons.draw_lessons`, `lesson_from`): the code checks' fixed lessons (when 15%
+   of the firms had a reason dropped, one for each cause the check recorded: too short, not on
+   the site, repeated; none for reasons checked before 0.6.3, which recorded no cause; when 5% of
+   the answers did not parse, the schema lesson), then one line per
    mistake, the newest first, at most 8 in all. A line is built only from fixed facts: the
    kind of firm from the profile, the model's verb, score, size and fit, and what the reference
    found; never a name, a quote or a reason, so neither a website nor a model writes into the
@@ -240,15 +245,15 @@ Why reasons are dropped (`lead-radar quotes`, `quote_report.report_dropped_quote
 whose pages are saved, each answer a decision was made from (`store.answers_of`) is parsed
 again and its quotes checked on the pages read again from the saved copies, the way the run read
 them (`signals.page_text`). `quote_causes.explain` takes each quote not on the site through the
-causes in order: the words in look-alike characters, the letters with other spaces or marks
-(both exact, on folded text); then the runs of two or more of the quote's words that a page has
+causes in order: the runs of two or more of the quote's words that a page has
 (`_pieces`), grouped into passages: in pieces from different places is *joined*; every word in
 order in one passage, aligned word by word, is *words left out*; most of them, or a run of words
 at least 0.85 alike character by character, is *changed words*; then *another language*, when
 the pages have none of the quote's language or a page in another language is at least 0.1 more
 alike than any in the quote's; else *own words*. The same-language causes come first because a
 Ukrainian page may hold an English sentence. Each firm's dropped reasons are counted again and
-compared with the count the run stored, so the report says when the pages read differently now.
+compared with the count the run stored, so the report says when the pages or the quote check
+changed since. A too-short quote says whether its words are on the page at all.
 
 ## State
 

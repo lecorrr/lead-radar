@@ -1,32 +1,26 @@
-"""Why a quote is not on the site: each cause, with the text that shows it, and the report."""
+"""Why a quote is not on the site: each cause, with the text that shows it."""
 
 from __future__ import annotations
 
 import pytest
-from hypothesis import assume, given
+from hypothesis import given
 from hypothesis import strategies as st
 
-from lead_radar.contracts import ModelPain, PageText
+from lead_radar.contracts import PageText
 from lead_radar.quote_causes import CLOSE_ALIKE, explain
-from lead_radar.quotes import check_quotes
 
 UKRAINIAN = PageText(
     "https://f.ua/",
     "Наша компанія заснована у 2010 році. Ми ведемо облік усіх клієнтів у звичайних таблицях "
     "Excel та надсилаємо звіти електронною поштою.\nПослуги\nБухгалтерський облік\nПодаткова "
     "звітність для ФОП. Працюємо з ФОП та ТОВ по всій Україні. Вартість послуг залежить від "
-    "кількості документів. Ми працюємо з K\u0438\u0454вом та областю.",  # a Latin K in Києвом
+    "кількості документів. Ми працюємо з Києвом та областю.",
 )
 RUSSIAN = PageText(
     "https://f.ua/ru/",
     "Бухгалтерский учет для ФЛП и ООО. Мы ведем учет клиентов в таблицах Excel и отправляем "
     "клиентам еженедельные отчеты по электронной почте.",
 )
-# Latin letters that look like Cyrillic ones, upper or lower case, and other forms of a letter.
-LATIN_FOR = {
-    "A": "а", "B": "в", "c": "с", "e": "е", "H": "н", "i": "і", "K": "к", "M": "м", "o": "о",
-    "p": "р", "T": "т", "x": "х", "y": "у", "\u00ef": "ї", "\u00eb": "е", "ё": "е",
-}  # fmt: skip
 JOINED = "Наша компанія заснована у 2010 році, вартість послуг залежить від кількості документів"
 SHORT_UKRAINIAN = PageText(
     "https://f.ua/uk/", "Бухгалтерський облік для ФОП та ТОВ. Податкова звітність щокварталу."
@@ -36,18 +30,6 @@ SHORT_UKRAINIAN = PageText(
 @pytest.mark.parametrize(
     ("quote", "pages", "cause", "shown"),
     [
-        (
-            "Ми працюємо з Києвом та областю",
-            [UKRAINIAN],
-            "look-alike characters",
-            ["Ми працюємо з K\u0438\u0454вом та областю"],
-        ),
-        (
-            "Послуги: бухгалтерський облік, податкова звітність",
-            [UKRAINIAN],
-            "spacing or punctuation",
-            ["Послуги Бухгалтерський облік Податкова звітність"],
-        ),
         (
             "Ми ведемо облік клієнтів у таблицях Excel",
             [RUSSIAN],
@@ -113,20 +95,6 @@ def test_a_joined_quote_shows_its_pieces_without_a_likeness() -> None:
     explanation = explain(JOINED, [UKRAINIAN])
     assert explanation.detail == "its pieces are in 2 places"
     assert [passage.alike for passage in explanation.passages] == [None, None]
-
-
-def test_an_invisible_mark_in_a_word_is_a_look_alike() -> None:
-    page = PageText("https://f.ua/", "Ми ведемо бух\u00adгалтерський облік для малого бізнесу")
-    explanation = explain("ми ведемо бухгалтерський облік для малого бізнесу", [page])
-    assert explanation.cause == "look-alike characters"
-    assert explanation.passages[0].wording == page.text
-
-
-def test_an_invisible_mark_between_words_leaves_one_space() -> None:
-    page = PageText("https://f.ua/", "Ми ведемо \u200b облік клієнтів у таблицях \u200b")
-    explanation = explain("ми ведемо облік клієнтів у таблицях", [page])
-    assert explanation.cause == "look-alike characters"
-    assert explanation.passages[0].wording == "Ми ведемо \u200b облік клієнтів у таблицях"
 
 
 def test_a_quote_in_english_from_a_ukrainian_site_is_another_language() -> None:
@@ -216,70 +184,10 @@ def test_a_page_in_another_language_must_be_clearly_closer_to_be_the_original() 
     assert explain(quote, [alike_in_ukrainian, RUSSIAN]).cause == "own words"
 
 
-@pytest.mark.parametrize(("latin", "cyrillic"), [*LATIN_FOR.items()])
-def test_each_latin_look_alike_of_a_cyrillic_letter_is_folded(latin: str, cyrillic: str) -> None:
-    page = PageText("https://f.ua/", f"ми ведемо {cyrillic}блік клієнтів у таблицях")
-    explanation = explain(f"ми ведемо {latin}блік клієнтів у таблицях", [page])
-    assert explanation.cause == "look-alike characters"
-    assert explanation.passages[0].wording == page.text
-
-
-def test_an_invisible_mark_ending_the_quote_leaves_no_space() -> None:
-    page = PageText("https://f.ua/", "Ми ведемо облік клієнтів у таблицях")
-    explanation = explain("ми ведемо облік клієнтів у таблицях \u200b", [page])
-    assert explanation.cause == "look-alike characters"
-
-
 def test_without_pages_the_quote_is_its_own_words() -> None:
     explanation = explain("ми ведемо облік клієнтів у таблицях", [])
     assert explanation.cause == "own words"
     assert explanation.passages == ()
-
-
-LETTERS = "абвгдежзиклмнпрстуфхцчшщюяіїє"
-WORDS = st.lists(st.text(alphabet=LETTERS, min_size=2, max_size=8), min_size=6, max_size=30)
-GAPS = st.sampled_from([" ", "\n", ", ", ". ", " - ", ""])
-LATIN_LOOK_ALIKES = {"а": "a", "е": "e", "і": "i", "к": "k", "о": "o", "р": "p", "с": "c"}
-
-
-def passage_of(words: list[str], data: st.DataObject) -> tuple[int, int]:
-    start = data.draw(st.integers(0, len(words) - 4))
-    return start, data.draw(st.integers(start + 4, min(len(words), start + 12)))
-
-
-def dropped_by_the_check(quote: str, page: PageText) -> bool:
-    [checked] = check_quotes([ModelPain(pain="p", evidence=quote)], [page])
-    return checked.problem == "not on the site"
-
-
-@given(WORDS, st.data())
-def test_a_quote_whose_page_has_other_marks_between_its_words_is_spacing(
-    words: list[str], data: st.DataObject
-) -> None:
-    gaps = data.draw(st.lists(GAPS, min_size=len(words) - 1, max_size=len(words) - 1))
-    text = words[0] + "".join(gap + word for gap, word in zip(gaps, words[1:], strict=True))
-    page = PageText("https://f.ua/", text)
-    start, end = passage_of(words, data)
-    quote = " ".join(words[start:end])
-    assume(dropped_by_the_check(quote, page))
-    assert explain(quote, [page]).cause == "spacing or punctuation"
-
-
-@given(WORDS, st.data())
-def test_a_quote_with_a_latin_letter_for_a_cyrillic_one_is_a_look_alike(
-    words: list[str], data: st.DataObject
-) -> None:
-    start, end = passage_of(words, data)
-    passage = " ".join(words[start:end])
-    at = next((i for i, char in enumerate(passage) if char in LATIN_LOOK_ALIKES), None)
-    assume(at is not None)
-    assert at is not None
-    quote = passage[:at] + LATIN_LOOK_ALIKES[passage[at]] + passage[at + 1 :]
-    page = PageText("https://f.ua/", " ".join(words))
-    assert dropped_by_the_check(quote, page)
-    explanation = explain(quote, [page])
-    assert explanation.cause == "look-alike characters"
-    assert explanation.passages[0].wording == passage
 
 
 @given(st.text(max_size=200), st.lists(st.text(max_size=300), max_size=3))

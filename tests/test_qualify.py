@@ -15,6 +15,7 @@ from lead_radar.contracts import (
     Pain,
     Profile,
     Signals,
+    Unbacked,
 )
 from lead_radar.qualify import (
     LESSONS_TEMPLATE,
@@ -303,7 +304,8 @@ def test_an_answer_holds_when_the_firm_fits_with_a_pitch_and_a_backed_reason(
 def test_a_judged_answer_keeps_the_backed_reasons_and_counts_the_rest(profile: Profile) -> None:
     pains = [*BACKED, {"pain": "slow replies", "evidence": "відповідаємо протягом трьох днів"}]
     judged = judge_answer(assessment(pains=pains), texts=(PAGE,), reachable=True, profile=profile)
-    assert ([pain.text for pain in judged.pains], judged.unbacked) == (["manual entry"], 1)
+    assert [pain.text for pain in judged.pains] == ["manual entry"]
+    assert judged.unbacked == Unbacked(not_on_site=1)
 
 
 def judged(score: int, *, holds: bool = True, why: str = "Document intake: manual entry") -> Judged:

@@ -30,7 +30,9 @@ from lead_radar.contracts import (
     LessonTest,
     Outcome,
     Review,
+    Unbacked,
 )
+from lead_radar.quotes import MIN_EVIDENCE_WORDS, describe_unbacked
 
 NEAR_LINE = 10  # a score this close to the qualify line is an unsure decision
 LESSON_LIMIT = 8
@@ -41,14 +43,26 @@ NOT_LEAD_STAGES = frozenset({"Not a fit"})
 # the matching check lesson is shown.
 QUOTE_SHARE = 0.15
 INVALID_SHARE = 0.05
+# The check lessons are rules for every answer, while the heading the prompt puts over all lessons
+# says that a lesson is about the firm it describes; so each says it is for every firm.
 QUOTE_LESSON = (
-    "Quotes: reasons were dropped because their evidence was not on the website word for word. "
-    "Copy evidence exactly as it stands in the page text, without translating, shortening or "
-    "joining sentences."
+    "Quotes, for every firm: reasons were dropped because their evidence was not on the website "
+    "word for word. Copy evidence exactly as it stands in the page text, without translating, "
+    "shortening or joining sentences."
+)
+SHORT_QUOTE_LESSON = (
+    "Quotes, for every firm: reasons were dropped because their evidence had fewer than "
+    f"{MIN_EVIDENCE_WORDS} words, such as a heading or the name of a service. Quote a sentence of "
+    f"{MIN_EVIDENCE_WORDS} to 30 words that shows each reason; if the page has none, leave the "
+    "reason out."
+)
+REPEATED_QUOTE_LESSON = (
+    "Quotes, for every firm: reasons were dropped because their evidence repeated the evidence "
+    "of an earlier reason. Give each reason its own quote; if a reason has none, leave it out."
 )
 ANSWER_LESSON = (
-    "Answers: some answers did not follow the schema. Answer with one JSON object, every field "
-    "as the schema says."
+    "Answers, for every firm: some answers did not follow the schema. Answer with one JSON "
+    "object, every field as the schema says."
 )
 
 ReferenceSource = Literal["person", "outcome", "review"]
@@ -184,12 +198,22 @@ def mistakes(pairs: Iterable[tuple[LeadResult, Reference]]) -> list[Mistake]:
     return sorted(found, key=lambda mistake: mistake.decision.checked_at, reverse=True)
 
 
-def check_lessons(*, firms: int, dropped: int, answers: int, invalid: int) -> list[Lesson]:
-    """The lessons from the code's own checks of a run: `dropped` of its `firms` had a reason
-    dropped, and `invalid` of its `answers` did not parse."""
+def check_lessons(
+    *, firms: int, dropped_firms: int, dropped: Unbacked, answers: int, invalid: int
+) -> list[Lesson]:
+    """The lessons from the code's own checks of a run: `dropped_firms` of its `firms` had a
+    reason dropped (`dropped` are those reasons, by why), and `invalid` of its `answers` did not
+    parse. Each way the quotes failed gets its own lesson: telling the model to copy exactly
+    does nothing for a quote that was copied exactly and is too short."""
     lessons: list[Lesson] = []
-    if firms and dropped / firms >= QUOTE_SHARE:
-        lessons.append(Lesson(QUOTE_LESSON, "check"))
+    if firms and dropped_firms / firms >= QUOTE_SHARE:
+        for count, text in (
+            (dropped.too_short, SHORT_QUOTE_LESSON),
+            (dropped.not_on_site, QUOTE_LESSON),
+            (dropped.repeated, REPEATED_QUOTE_LESSON),
+        ):
+            if count:
+                lessons.append(Lesson(text, "check"))
     if answers and invalid / answers >= INVALID_SHARE:
         lessons.append(Lesson(ANSWER_LESSON, "check"))
     return lessons
@@ -259,8 +283,8 @@ def draw_lessons(
 
 
 def count_test_mistakes(pairs: Iterable[tuple[LeadResult, Reference]]) -> int:
-    """Mistakes in a test: decisions against the reference, and reasons dropped because their
-    quote is not on the website (one per firm)."""
+    """Mistakes in a test: decisions against the reference, and reasons the quote check dropped
+    (one per firm)."""
     return sum(
         int(bool(is_mistake(decision, reference))) + int(decision.unbacked > 0)
         for decision, reference in pairs
@@ -317,9 +341,13 @@ def learning_note(report: LearnReport) -> str:
     else:
         lines.append("No firm of this run has a reference to compare with yet.")
     if report.dropped_quotes or report.invalid_answers:
+        why = describe_unbacked(report.dropped_reasons)
+        if report.dropped_unrecorded:
+            why.append(f"{report.dropped_unrecorded} checked before 0.6.3, why not recorded")
+        causes = f" ({html.escape(', '.join(why))})" if why else ""
         lines.append(
-            f"Code checks: {report.dropped_quotes} firm(s) with a reason dropped (quote not on "
-            f"the site), {report.invalid_answers} answer(s) that did not parse."
+            f"Code checks: {report.dropped_quotes} firm(s) with a reason dropped{causes}, "
+            f"{report.invalid_answers} answer(s) that did not parse."
         )
     lines.append(_lessons_line(report))
     return "\n".join(lines)

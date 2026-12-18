@@ -22,11 +22,12 @@ from lead_radar.contracts import (
     OutcomeIn,
     Profile,
     QualifyRequest,
+    Unbacked,
 )
 from lead_radar.evaluation import load_cases
 from lead_radar.learning import Learner
 from lead_radar.learning_store import LearningStore
-from lead_radar.lessons import is_lesson_firm
+from lead_radar.lessons import SHORT_QUOTE_LESSON, is_lesson_firm
 from lead_radar.llm import BaselineModel
 from lead_radar.service import UnknownProfileError
 from lead_radar.store import SqliteStore
@@ -106,6 +107,38 @@ class Pupil:
         return replace(reply, model=self.name, cost_usd=0.001)
 
 
+class Clipper:
+    """The rules baseline with every quote cut to its first three words, as a model quoting a
+    heading or the name of a service does, until it is given the lesson about short quotes."""
+
+    def __init__(self) -> None:
+        self.lessons: list[Lessons | None] = []
+
+    @property
+    def name(self) -> str:
+        return "fake:clipper"
+
+    @property
+    def deterministic(self) -> bool:
+        return True
+
+    async def assess(
+        self,
+        dossier: Dossier,
+        profile: Profile,
+        problem: str | None = None,
+        lessons: Lessons | None = None,
+    ) -> ModelReply:
+        self.lessons.append(lessons)
+        reply = await BaselineModel().assess(dossier, profile, problem)
+        if lessons is not None and SHORT_QUOTE_LESSON in lessons.items:
+            return replace(reply, model=self.name)
+        data = json.loads(reply.text)
+        for pain in data["pains"]:
+            pain["evidence"] = " ".join(pain["evidence"].split()[:3])
+        return replace(reply, text=json.dumps(data, ensure_ascii=False), model=self.name)
+
+
 def no_fit(answer: str) -> str:
     data = json.loads(answer)
     data.update(fits_profile=False, fit_score=30)
@@ -182,6 +215,47 @@ async def test_a_lesson_that_fixes_mistakes_on_other_firms_is_kept(
     assert report.test_cost_usd == pytest.approx(0.012)
     assert run.active_lessons(PROFILE) == Lessons(in_use.id, (in_use.lessons[0].text,))
     assert report.text.startswith("<b>Lead radar learning</b> · automation-agency")
+
+
+async def test_reasons_dropped_for_short_quotes_teach_the_lesson_about_short_quotes(
+    profiles: dict[str, Profile], reader: SiteReader, store: SqliteStore
+) -> None:
+    candidates = [
+        case.candidate.model_dump(mode="json") for case in load_cases() if case.profile == PROFILE
+    ]
+    request = QualifyRequest.model_validate(
+        {"profile": PROFILE, "run_id": "n8n-1", "candidates": candidates}
+    )
+    clipper = Clipper()
+    await make_qualifier(profiles, reader, store, model=clipper).qualify(request)
+
+    report = await learner(profiles, store, model=clipper, reviewer=Reviewer()).learn(learn())
+
+    assert report.dropped_quotes > 0
+    assert report.dropped_reasons == Unbacked(too_short=report.dropped_reasons.too_short)
+    assert "quote(s) under 4 words" in report.text
+    [drawn] = LearningStore(store).lesson_sets(PROFILE)
+    checks = [lesson.text for lesson in drawn.lessons if lesson.source == "check"]
+    assert checks == [SHORT_QUOTE_LESSON]  # not the lesson about copying exactly
+    # given the lesson, the clipper quotes in full again and the test firms keep their reasons
+    assert report.lesson_status == "active"
+    assert drawn.test is not None
+    assert drawn.test.mistakes_new < drawn.test.mistakes_in_use
+
+
+async def test_reasons_dropped_before_their_cause_was_recorded_get_no_quote_lesson(
+    profiles: dict[str, Profile], run: SqliteStore
+) -> None:
+    # two firms of the run as 0.6.2 stored them: the count of reasons dropped, without why
+    for check in run.checks_of("n8n-1")[:2]:
+        older = check.result.model_copy(update={"unbacked": 3, "unbacked_by": None})
+        run.save(older, profile=check.profile, run_id="n8n-1", recheck_after=Clock()())
+    report = await learner(profiles, run, reviewer=Reviewer()).learn(learn())
+    assert (report.dropped_quotes, report.dropped_unrecorded) == (2, 6)
+    assert report.dropped_reasons == Unbacked()
+    assert "6 checked before 0.6.3, why not recorded" in report.text
+    for drawn in LearningStore(run).lesson_sets(PROFILE):
+        assert not [lesson for lesson in drawn.lessons if lesson.source == "check"]
 
 
 async def test_a_lesson_that_makes_more_mistakes_is_not_used(

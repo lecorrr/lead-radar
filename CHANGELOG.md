@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.3 (2026-12-18)
+
+`lead-radar quotes` on the three live runs: 26 of 30 dropped reasons had a quote under 4 words,
+a heading or the name of a service, and 4 were not on the site. The quote lesson in use, and the
+learning note, took every dropped reason for a quote not on the site.
+
+- A dropped reason records why: too short, not on the site, or an earlier reason's quote again
+  (`unbacked_by` on the result; results stored before keep only the count). The flag in
+  Airtable's Notes and the learning note say it, e.g. "9 quote(s) under 4 words".
+- The learning step writes a lesson for each way the run's quotes failed. For short quotes:
+  quote a sentence of 4 to 30 words that shows the reason, or leave the reason out. The lesson
+  about copying exactly comes only for quotes that were not on the site. Each such lesson now
+  says it is for every firm, since the heading over all lessons says a lesson is about the firm
+  it describes.
+- The check keeps a quote whose words are on the page with another space or mark between them,
+  or with a Latin letter for a Cyrillic one, from the start of a word to the end of one, and
+  stores the page's own wording. A list with bullets (n8n-47, expatpro.co) was dropped before.
+  Rereading an older run, `quotes` may count fewer dropped reasons than the run did.
+- `quotes`: a too-short quote says whether its words are on the page.
+
 ## 0.6.2 (2026-12-18)
 
 Five firms of every live run had a reason dropped because its quote was not on the site, before

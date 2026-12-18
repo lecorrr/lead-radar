@@ -240,6 +240,28 @@ class Pain(BaseModel):
     link: str | None = None
 
 
+class Unbacked(BaseModel):
+    """Reasons the quote check left out, by why: a quote too short, a quote that is not on the
+    website, or the quote an earlier reason of the same answer already gave."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    too_short: int = Field(default=0, ge=0)
+    not_on_site: int = Field(default=0, ge=0)
+    repeated: int = Field(default=0, ge=0)
+
+    @property
+    def total(self) -> int:
+        return self.too_short + self.not_on_site + self.repeated
+
+    def __add__(self, other: Unbacked) -> Unbacked:
+        return Unbacked(
+            too_short=self.too_short + other.too_short,
+            not_on_site=self.not_on_site + other.not_on_site,
+            repeated=self.repeated + other.repeated,
+        )
+
+
 class LeadResult(BaseModel):
     key: str
     source_id: str
@@ -271,8 +293,10 @@ class LeadResult(BaseModel):
     model_fit: int | None = None  # the fit of the answer whose reasons and opener are shown
     model_fits: list[int] = Field(default_factory=list)  # every answer's fit, in call order
     model_scores: list[int] = Field(default_factory=list)  # every answer's score, in call order
-    # reasons left out of all the answers together: their quote is not on the website
+    # reasons the quote check left out of all the answers together, and why; results stored
+    # before 0.6.3 kept only the count
     unbacked: int = 0
+    unbacked_by: Unbacked | None = None
     reasons_held: int | None = None  # how many answers found the firm fits, with backed reasons
     grade_kept: bool = False  # the grade of the last check, kept: the score is near its band
     # qualify_at, priority_b_at and priority_a_at when the grade was given; a grade is kept only
@@ -280,6 +304,14 @@ class LeadResult(BaseModel):
     grade_lines: tuple[int, int, int] | None = None
     dropped: bool = False  # qualified on its last check and not on this one
     checked_at: datetime
+
+    @model_validator(mode="after")
+    def _unbacked_adds_up(self) -> LeadResult:
+        if self.unbacked_by is not None and self.unbacked_by.total != self.unbacked:
+            raise ValueError(
+                f"unbacked_by adds up to {self.unbacked_by.total}, not unbacked {self.unbacked}"
+            )
+        return self
 
 
 class RunCounts(BaseModel):
@@ -487,8 +519,8 @@ class Lesson:
 @dataclass(frozen=True, slots=True)
 class LessonTest:
     """How a new lesson set did against the set in use, on firms its lessons were not drawn
-    from: a mistake is a decision against the firm's reference, or a reason dropped because
-    its quote is not on the website."""
+    from: a mistake is a decision against the firm's reference, or a reason the quote check
+    dropped."""
 
     firms: int
     mistakes_in_use: int
@@ -539,7 +571,10 @@ class LearnReport(BaseModel):
     agreed: int  # of those, decided as the reference says
     false_leads: int  # qualified, the reference says not a lead
     missed_leads: int  # rejected, the reference says a lead
-    dropped_quotes: int  # firms of this run with a reason dropped: its quote is not on the site
+    dropped_quotes: int  # firms of this run with a reason dropped by the quote check
+    # those reasons, by why; and the ones checked before 0.6.3, which did not record why
+    dropped_reasons: Unbacked = Field(default_factory=Unbacked)
+    dropped_unrecorded: int = 0
     invalid_answers: int  # answers of this run that did not parse
     lesson_set: int | None  # the new set's id, when one was drawn
     lesson_status: LessonSetStatus | None

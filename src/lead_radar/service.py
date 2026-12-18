@@ -38,6 +38,7 @@ from lead_radar.contracts import (
     SiteError,
     Snapshot,
     Status,
+    Unbacked,
 )
 from lead_radar.qualify import (
     AnswerError,
@@ -52,6 +53,7 @@ from lead_radar.qualify import (
     parse_answer,
     parse_website,
 )
+from lead_radar.quotes import unbacked_flag
 from lead_radar.signals import page_text, parse_page, read_signals, site_key
 from lead_radar.store import CallOutcome, ModelCall, StoredFirm
 
@@ -387,10 +389,11 @@ class Qualifier:
         ]
         verdict = combine(judged, profile=profile, previous=self._last_grade(firm))
         shown = judged[verdict.shown]
+        unbacked = sum((each.unbacked for each in judged), Unbacked())
         assessment, reply = answers[verdict.shown]
         flags: list[str] = []
-        if shown.unbacked:
-            flags.append(f"{shown.unbacked} reason(s) dropped: the quote is not on the website")
+        if (dropped := unbacked_flag(shown.unbacked)) is not None:
+            flags.append(dropped)
         opener, opener_flag = check_opener(
             assessment.opener,
             name=firm.candidate.name,
@@ -429,7 +432,8 @@ class Qualifier:
             model_fit=assessment.fit_score,
             model_fits=[each.fit_score for each, _ in answers],
             model_scores=[each.score for each in judged],
-            unbacked=sum(each.unbacked for each in judged),
+            unbacked=unbacked.total,
+            unbacked_by=unbacked,
             reasons_held=verdict.held,
             grade_kept=verdict.grade_kept,
             grade_lines=profile.scoring.lines if verdict.status == "qualified" else None,

@@ -46,6 +46,7 @@ async def test_a_runs_dropped_reasons_are_explained_from_its_saved_pages(
             pains=[
                 KEPT,
                 KEPT,
+                # other marks between the words than the page has: the check keeps it
                 reason("spacing", "Вакансії: шукаємо бухгалтера з первинної документації"),
             ]
         ),
@@ -65,13 +66,12 @@ async def test_a_runs_dropped_reasons_are_explained_from_its_saved_pages(
         (1, "too short", None),
         (2, "not on the site", "another language"),
         (3, "repeated", None),
-        (3, "not on the site", "spacing or punctuation"),
     ]
     assert report.recounts == ()  # read again, the pages give the run's own count
     text = format_quote_report(report)
-    assert text.startswith("Dropped reasons in run n8n-7: 5 in 1 of 1 firm(s) (3 answer(s)).")
+    assert text.startswith("Dropped reasons in run n8n-7: 4 in 1 of 1 firm(s) (3 answer(s)).")
     assert "the quote is in Russian, the pages in Ukrainian" in text
-    assert "https://auditplus.com.ua/vakansii" in text
+    assert "too short (2 word(s); a quote needs at least 4; on the page)" in text
 
 
 async def test_a_named_run_is_reported_and_an_unknown_one_says_which_runs_have_pages(
@@ -153,6 +153,7 @@ def dropped(key: str, call: int, problem: str, cause: str | None = None) -> Drop
         reason="Ведуть облік вручну",
         quote="ми ведемо облік клієнтів" if problem != "too short" else "облік вручну",
         problem=problem,  # type: ignore[arg-type]
+        on_page=problem != "not on the site",
         explanation=explanation,
     )
 
@@ -175,7 +176,9 @@ def test_the_report_lists_each_dropped_reason_and_counts_the_causes() -> None:
     assert lines[0] == "Dropped reasons in run n8n-50: 3 in 2 of 10 firm(s) (30 answer(s))."
     assert "1. a.ua, answer 2: not on the site, another language" in lines
     assert "   closest: Мы ведем учет клиентов (62% alike)" in lines
-    assert "2. a.ua, answer 3: too short (2 word(s); a quote needs at least 4)" in lines
+    assert (
+        "2. a.ua, answer 3: too short (2 word(s); a quote needs at least 4; on the page)" in lines
+    )
     causes = lines[lines.index("Causes:") + 1 :]
     assert causes[:2] == [
         "  not on the site, another language  2",
@@ -197,15 +200,23 @@ def test_the_report_says_when_the_pages_no_longer_read_as_in_the_run() -> None:
     lines = format_quote_report(report).splitlines()
     assert lines[0] == "No reason was dropped in run r1 (6 answer(s) about 2 firm(s))."
     assert lines[-3:] == [
-        "For 1 of 2 firm(s) the count of dropped reasons differs from the run's, so their pages "
-        "read differently now: a.ua 0 (run: 1).",
+        "For 1 of 2 firm(s) the count of dropped reasons differs from the run's: the pages or "
+        "the quote check changed since: a.ua 0 (run: 1).",
         "No saved pages for 1 firm(s), so they were left out: b.ua.",
         "1 stored answer(s) no longer parse and were left out.",
     ]
 
 
+def test_a_short_quote_says_whether_it_is_on_the_page() -> None:
+    reason = DroppedReason("a.ua", 1, "x", "Податковий аудит", "too short", False, None)
+    report = QuoteReport("r1", 1, 3, (reason,), (), (), 0)
+    assert (
+        "1. a.ua, answer 1: too short (2 word(s); a quote needs at least 4; not on the page either)"
+    ) in format_quote_report(report).splitlines()
+
+
 def test_long_text_is_cut_in_the_report() -> None:
-    reason = DroppedReason("a.ua", 1, "x", "слово " * 100, "repeated", None)
+    reason = DroppedReason("a.ua", 1, "x", "слово " * 100, "repeated", True, None)
     report = QuoteReport("r1", 1, 3, (reason,), (), (), 0)
     quote_line = next(line for line in format_quote_report(report).splitlines() if "quote:" in line)
     assert quote_line.endswith("\u2026")
